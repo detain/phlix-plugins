@@ -61,7 +61,8 @@ which also asserts entries are in canonical order (sorted by `name`, release bef
 the `dev` entry within a name) with unique (`name`, `version`) pairs, and that each
 pinned plugin's `plugin.json` satisfies the phlix-shared manifest schema (the
 same contract the server enforces at install time — fetched at a **pinned tag**
-and sha256-digest-verified, never a floating branch) — plus a `pytest` job that
+and checked against the schema as of that tag, sha256-digest-verified, never a
+floating branch) — plus a `pytest` job that
 runs the catalog test suite in `tests/test_catalog.py`, including tripwires that
 pin the CI workflows' own trust laws. The structural half of that gate lives in
 [`scripts/catalog-gate.jq`](scripts/catalog-gate.jq): the single-source filter the
