@@ -21,10 +21,11 @@ in the README and enforced by CI:
     schema descriptions state what the server actually enforces (the
     ref + artifactSha256 pin) — attestation-only flags are never described
     as install controls — see TestOperatorFacingFieldTruth
-12. README catalog mirror: the Plugins table and its entry-count line are
-    machine-derived from plugins.json and re-generated inside the suite, so a
-    6-hour bot pin move can never again leave the operator-facing table
-    contradicting the catalog — see TestReadmeTableMirrorCatalog
+12. README catalog mirror: the Plugins table, its entry-count line, and the
+    `type`-row cohort claim are machine-derived from plugins.json and
+    re-generated inside the suite, so a 6-hour bot pin move can never again
+    leave the operator-facing table contradicting the catalog
+    — see TestReadmeTableMirrorCatalog
 13. Distributed-artifact prose: the files catalog consumers actually read
     (README.md, plugins.schema.json, plugins.json) never carry the estate's
     private review-ticket identifiers — see TestDistributedArtifactTicketBan
@@ -940,9 +941,19 @@ class TestReadmeTableMirrorCatalog:
     README re-sync (the estate-standard anti-rot idiom). It pins the current curated
     truth, never fights it: the projection consumes only the fields the updater
     itself writes (title/type/version/minServerVersion/verified/name) and handles the
-    lawful dev-only degradation the README's own `version` row documents."""
+    lawful dev-only degradation the README's own `version` row documents. The same
+    rot class covers the prose counts: the header 'N plugin names / M entries' line
+    AND the `type` row's 'largest category by name count, N of the M current names'
+    claim (phlix-plugins-032) are recomputed from the catalog and compared — a
+    retirement, a rename, or a cohort flip must force the human re-sync or redden
+    the suite, never silently stale the operator-facing numbers."""
 
     DEV_ONLY_MARKER = "— (dev-only)"
+
+    COHORT_PROSE_RE = re.compile(
+        r"`([a-z][a-z0-9-]*)` —[^|]*?is the catalog's largest category by name count, "
+        r"(\d+) of the (\d+) current names"
+    )
 
     @staticmethod
     def _expected_projection(plugins):
@@ -1021,6 +1032,103 @@ class TestReadmeTableMirrorCatalog:
         _, names, entries = self._expected_projection(plugins)
         assert (int(m.group(1)), int(m.group(2))) == (names, entries), (
             f"README count {m.group(1)} names / {m.group(2)} entries vs catalog {names} / {entries}"
+        )
+
+    @staticmethod
+    def _name_types(plugins):
+        """name -> type across all entries. The README cohort prose counts
+        NAMES, so a name whose release and dev twins disagree on type would
+        make the claim unprojectable — halt the suite, never silently pick a side."""
+        name_types = {}
+        for entry in plugins:
+            previous = name_types.setdefault(entry["name"], entry["type"])
+            assert previous == entry["type"], (
+                f"catalog name {entry['name']} carries conflicting types "
+                f"{previous!r} / {entry['type']!r} across its entries — the "
+                "README cohort prose cannot project a split name"
+            )
+        return name_types
+
+    def _expected_cohort_claim(self, plugins):
+        """Derive the README `type`-row claim from the catalog: the largest
+        `type` cohort by NAME count as (type, count, total_names). The prose is
+        a superlative, so the maximum must be UNIQUE — a tie raises and sends a
+        human to reword the README rather than let the sentence quietly assert a
+        lie, per the same pin-it-then-force-the-re-sync doctrine as the table."""
+        name_types = self._name_types(plugins)
+        counts = {}
+        for ptype in name_types.values():
+            counts[ptype] = counts.get(ptype, 0) + 1
+        ranked = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))
+        (top_type, top_count), runner = ranked[0], (ranked[1] if len(ranked) > 1 else ("", 0))
+        assert top_count > runner[1], (
+            f"type cohorts {ranked[0]!r} and {ranked[1]!r} are tied for largest — "
+            "the README 'largest category by name count' prose must be reworded "
+            "before the numbers can be pinned again"
+        )
+        return top_type, top_count, len(name_types)
+
+    def test_readme_cohort_claim_matches_the_catalog(self, repo_root, plugins):
+        """(phlix-plugins-032) The `type` row's 'largest category by name count,
+        N of the M current names' prose is the same rot class as the table and
+        the count line — recompute it from plugins.json and demand an exact
+        match, so a retirement, a rename or a cohort flip can never again leave
+        the operator-facing sentence asserting stale numbers."""
+        readme = (repo_root / "README.md").read_text()
+        m = self.COHORT_PROSE_RE.search(readme)
+        assert m, (
+            "README lost the `type`-row cohort prose (or reworded it out of the "
+            "tripwire's reach — keep the phrase 'is the catalog's largest "
+            "category by name count, N of the M current names' so this pin can "
+            "recompute it)"
+        )
+        category, count, total = self._expected_cohort_claim(plugins)
+        assert (m.group(1), int(m.group(2)), int(m.group(3))) == (category, count, total), (
+            f"README cohort claim {m.group(1)!r} {m.group(2)} of {m.group(3)} vs "
+            f"catalog-projected {category!r} {count} of {total} — regenerate the "
+            "prose straight from plugins.json"
+        )
+
+    def test_readme_cohort_projection_is_catalog_driven_not_hardcoded(self, plugins):
+        """Teeth proof (mirrors test_the_projection_is_catalog_driven_not_hardcoded):
+        the expectation is DERIVED, so a name added to a throwaway catalog copy
+        must move exactly the projected total. A hardcoded 'N of the M' snapshot
+        would stay put and let the drift class phlix-plugins-032 names pass
+        unseen — the exact failure this pin exists to prevent."""
+        base = self._expected_cohort_claim(plugins)
+        grown = plugins + [
+            {"name": "phlix-plugin-synthetic-cohort-probe", "type": "integration"}
+        ]
+        claim = self._expected_cohort_claim(grown)
+        assert claim != base, (
+            "projected cohort claim stayed put under a catalog mutation — the "
+            "expectation is hardcoded and cannot catch README rot"
+        )
+        assert (claim[0], claim[1]) == (base[0], base[1]), (
+            "one new minor-cohort name must not dethrone the largest cohort"
+        )
+        assert claim[2] == base[2] + 1, (
+            "total name count must grow exactly with the added name"
+        )
+
+    def test_readme_cohort_claim_parser_flags_a_mutated_count(self, repo_root, plugins):
+        """The README half of the teeth: the same bytes with the count bumped by
+        one must NOT satisfy the catalog-projected claim — proof the comparison
+        actually reads the numbers, not just the sentence's presence."""
+        readme = (repo_root / "README.md").read_text()
+        category, count, total = self._expected_cohort_claim(plugins)
+        mutated = readme.replace(
+            f"largest category by name count, {count} of the {total} current names",
+            f"largest category by name count, {count + 1} of the {total} current names",
+        )
+        assert mutated != readme, (
+            "cohort prose drifted out of the mutation probe's reach — "
+            "re-anchor both the README wording and COHORT_PROSE_RE together"
+        )
+        m = self.COHORT_PROSE_RE.search(mutated)
+        assert m, "COHORT_PROSE_RE lost the (mutated) cohort sentence"
+        assert (m.group(1), int(m.group(2)), int(m.group(3))) != (category, count, total), (
+            "a mutated count must not match the catalog-projected claim"
         )
 
     def test_the_projection_is_catalog_driven_not_hardcoded(self, plugins):
