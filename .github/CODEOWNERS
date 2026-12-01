@@ -1,0 +1,24 @@
+# CODEOWNERS — review ownership of the plugin catalog trust surface.
+#
+# These files drive what the catalog publishes and how it is verified:
+# the catalog data itself, the checksum generator, the validation gate,
+# and the schema they all conform to. Every change here must be reviewed
+# by the owner handle listed on its line before it can merge.
+#
+# Host-side branch protection ("Require a review from code owners") is an
+# owner action configured in repository settings, outside this repo.
+
+# The published catalog data: plugin entries, versions, and checksums.
+plugins.json @detain
+
+# The JSON schema every catalog entry must validate against.
+plugins.schema.json @detain
+
+# The jq gate that enforces catalog integrity in CI.
+scripts/catalog-gate.jq @detain
+
+# The workflow that regenerates and pins plugin checksums.
+.github/workflows/update-checksums.yml @detain
+
+# The workflow that validates the catalog against its schema and gate.
+.github/workflows/validate-catalog.yml @detain
