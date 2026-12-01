@@ -25,6 +25,9 @@ in the README and enforced by CI:
     machine-derived from plugins.json and re-generated inside the suite, so a
     6-hour bot pin move can never again leave the operator-facing table
     contradicting the catalog — see TestReadmeTableMirrorCatalog
+13. Distributed-artifact prose: the files catalog consumers actually read
+    (README.md, plugins.schema.json, plugins.json) never carry the estate's
+    private review-ticket identifiers — see TestDistributedArtifactTicketBan
 """
 import json
 import re
@@ -1848,3 +1851,34 @@ class TestWorkflowContract:
         assert "0 x 120s = 0s vs 1800s job budget" in census[0], census[0]
         assert "[sim: PHLIX_SKIP_FETCH" in census[0] and census[0].endswith("(CAT-9)"), census[0]
         assert "\n## Fetch census\n" in summary.read_text()
+
+
+class TestDistributedArtifactTicketBan:
+    """(phlix-plugins-021 — review plugins-catalog) The distributed artifacts —
+    README.md, plugins.schema.json and plugins.json are what every catalog
+    consumer (and mirror/search engine) actually fetches — must never carry the
+    estate's private review-ticket identifiers (the 'M-PHLIX-PLUGINS-NN' and
+    'LW-NNN' families from internal review ledgers). They name an audit process
+    consumers never see, read as noise in operator-facing prose, and leak the
+    review programme's shape. The historical citations were purged in
+    S-registry-19; this pin makes reintroduction structurally impossible.
+
+    Enforcement-site choice (executor's choice per the plan): the pytest pin,
+    run by the pytest job of validate-catalog.yml, over a grep leg written into
+    the workflow YAML. Scope is deliberate: repo-internal prose — workflow
+    comments and the verbatim-history CHANGELOG.md — legitimately cites the
+    ticket families as its own provenance trail and is out of the ban."""
+
+    BANNED_TICKET_ID = re.compile(r"M-PHLIX-|LW-0")
+    DISTRIBUTED_ARTIFACTS = ("README.md", "plugins.schema.json", "plugins.json")
+
+    @pytest.mark.parametrize("artifact", DISTRIBUTED_ARTIFACTS)
+    def test_ticket_ban_on_distributed_artifacts(self, repo_root, artifact):
+        """No line of a distributed artifact may cite a private review-ticket id."""
+        lines = (repo_root / artifact).read_text().splitlines()
+        hits = [ln.strip()[:100] for ln in lines if self.BANNED_TICKET_ID.search(ln)]
+        assert not hits, (
+            f"{artifact} carries private review-ticket identifier(s) "
+            f"(banned families: M-PHLIX-PLUGINS-NN / LW-NNN, see phlix-plugins-021):\n"
+            + "\n".join(f"  {h!r}" for h in hits[:5])
+        )

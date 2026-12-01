@@ -127,7 +127,7 @@ Per-**entry** fields (each object in `plugins`):
 | `ref` | yes | 40-char lowercase commit sha the entry is **pinned** to (not a branch/tag). |
 | `artifactSha256` | yes | Bare 64-hex sha256 of `…/archive/<ref>.tar.gz` (no `sha256:` prefix). |
 | `version` | yes | Semver at the pinned `ref` (from its `plugin.json`), or the literal `"dev"` for a plugin's dev-channel entry (HEAD of the default branch — re-pinned every catalog refresh, always `verified: false`). A plugin normally appears as a release entry plus, once the updater has seen it, a `dev` entry with the same `name` — **at most two entries per name**. The pairing can lawfully degrade to **dev-only**: a repo with no usable semver tag, or whose latest tag fails the install-contract gate (invalid/missing `plugin.json` at the tag), is kept as a dev entry while its release entry is skipped (the updater logs `SKIP <name>: release entry skipped … keeping dev entry only`). |
-| `minServerVersion` | yes | Minimum Phlix server version the plugin declares (from its `phlix_min_server_version` at the pinned `ref`) — **required** since M-PHLIX-PLUGINS-13: an entry whose plugin cannot declare it predates the install contract and does not belong in the official catalog (a relaxed fork edits its own schema copy — that is the escape hatch). **Catalog metadata only:** the current server does not include this field in its catalog wire shape and does not pre-gate the admin UI with it — it enforces compatibility at install time, after download, from the plugin's own manifest (`PluginLoader::satisfiesServerVersion`). |
+| `minServerVersion` | yes | Minimum Phlix server version the plugin declares (from its `phlix_min_server_version` at the pinned `ref`) — **required**: an entry whose plugin cannot declare it predates the install contract and does not belong in the official catalog (a relaxed fork edits its own schema copy — that is the escape hatch). **Catalog metadata only:** the current server does not include this field in its catalog wire shape and does not pre-gate the admin UI with it — it enforces compatibility at install time, after download, from the plugin's own manifest (`PluginLoader::satisfiesServerVersion`). |
 | `maxServerVersion` | no | Maximum Phlix server version supported (exclusive upper bound). Same metadata-only status as `minServerVersion`. |
 | `verified` | no | Catalog maintainer's **attestation**: whether a human reviewed this entry. **The current server does not read this boolean** — the default-deny install gate is the *pin itself*: the server verifies downloads against `ref` + `artifactSha256` (it recomputes the wire `verified` from pin presence, `CatalogEntry::verified()`, and refuses only an incomplete pin; operator override `PHLIX_PLUGINS_ALLOW_UNVERIFIED=1`). That is why dev-channel entries — always `false` — are still installable: they carry complete fresh pins. Auto-discovered entries start `false`. The updater RESETS a carried `true` to `false` as a re-attestation event whenever an auto pin move is not a fast-forward of the previously pinned commit, or a tag is recreated (same version, different commit). |
 | `deprecated` | no | Whether the catalog maintainer marks this entry deprecated. **Catalog metadata only:** the current server does not parse this field — it neither warns operators nor changes installability; author-side vocabulary reserved for a future server-side deprecation surface. |
@@ -135,9 +135,9 @@ Per-**entry** fields (each object in `plugins`):
 | `deprecationMessage` | no | Human-readable message intended for deprecated/yanked entries. **Catalog metadata only:** no current server or admin-UI surface reads it (see the `deprecated` / `yanked` rows). |
 | `summary` / `description` | no | Short / long description. |
 | `author` | no | Catalog-declared author/owner. |
-| `tags` | no | Bounded tags (lowercase-alnum `[._-]` charset, max 20 per entry — M-PHLIX-PLUGINS-12); the updater unions repo topics (minus a dynamic majority-family denylist **and** an owner-curated static floor such as `media-server`/`plex`/`composer-package`) with curated tags (minus the static floor only). |
+| `tags` | no | Bounded tags (lowercase-alnum `[._-]` charset, max 20 per entry); the updater unions repo topics (minus a dynamic majority-family denylist **and** an owner-curated static floor such as `media-server`/`plex`/`composer-package`) with curated tags (minus the static floor only). |
 
-**Manifest-side note (`signature`) — recorded triage (LW-039).** The `signature` key in each
+**Manifest-side note (`signature`) — recorded triage.** The `signature` key in each
 plugin's own `plugin.json` — the manifest `validate-catalog.yml`'s blocking manifest job checks
 against the phlix-shared contract — is optional in the
 phlix-shared manifest contract: either a `sha256:<64-hex>` string or `null`, never in the required
@@ -150,7 +150,7 @@ each name's two refs agree): seventeen names carry `"signature": null` — `phli
 plugins — while four carry no key at all (`phlix-plugin-trakt`, `phlix-plugin-lastfm`,
 `phlix-plugin-anilist`, `phlix-plugin-musicbrainz`). Both shapes validate
 and install identically, so this is cosmetic drift, not a defect — recorded here as **deliberately
-unnormalized** pending the owner signature-policy ruling (estate reel LW-098), which will decide
+unnormalized** pending the owner signature-policy ruling, which will decide
 whether to normalize the cohort or retire the copy-me `null` from the example.
 
 The official catalog is the trust root: any change to a `ref` is a reviewable
