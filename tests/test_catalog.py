@@ -2416,6 +2416,45 @@ class TestAdmissionAllowlist:
         assert r.returncode == 1, f"missing allowlist must fail closed: {r.stdout}"
         assert "admission allowlist" in r.stderr and "fail closed" in r.stderr, r.stderr
 
+    @pytest.mark.parametrize("doc", [
+        {"admit": "not-an-array", "pending": [], "retired": []},
+        {"admit": [], "pending": [], "retired": "not-a-list"},
+    ], ids=["admit-not-array", "retired-not-array"])
+    def test_admission_gate_fails_closed_on_malformed_list_shape(self, wf, plugins, tmp_path, doc):
+        """(r2 MINOR-2) The fail-closed law is shape-wide: a present list that is
+        not an array aborts exactly like a missing file — the gate never opens on
+        half-parsed input. (An ABSENT key still defaults to empty — the loader
+        documents that split; this pins only the malformed arms.)"""
+        php = shutil.which("php")
+        if php is None:  # pragma: no cover
+            pytest.skip("php binary unavailable in this venue")
+        script = tmp_path / "updater.php"
+        script.write_text(TestWorkflowContract._extract_updater_php(wf))
+        state = tmp_path / "state"
+        state.mkdir()
+        (state / "plugins.json").write_text(json.dumps({"schemaVersion": 2, "plugins": plugins}))
+        allow = tmp_path / "allowlist.json"
+        allow.write_text(json.dumps(doc))
+        summary = tmp_path / "step_summary.md"
+        summary.write_text("")
+        env = self._sim_env(tmp_path, state, allow, ["phlix-plugin-anidb"])
+        r = subprocess.run([php, str(script)], env=env, capture_output=True,
+                           text=True, timeout=60)
+        assert r.returncode == 1, f"malformed list shape must fail closed: {r.stdout}"
+        assert "admission allowlist" in r.stderr and "fail closed" in r.stderr, r.stderr
+
+    def test_admission_pending_pr_step_has_pr_permission(self, wf):
+        """(r2 MAJOR-1) gh pr create needs pull-requests: write on GITHUB_TOKEN;
+        without it every proposal 403s and the run degrades to orphan branches
+        with duplicate appends each 6 hours. The static queue-only pins cannot see
+        this — the grant lives in the workflow's permissions block, which must
+        carry BOTH contents: write (the catalog push) and pull-requests: write."""
+        i = wf.index("permissions:\n")
+        block = wf[i:wf.index("\njobs:", i)]
+        assert "contents: write" in block, f"catalog push lost its scope: {block!r}"
+        assert "pull-requests: write" in block, \
+            "the admission PR step needs pull-requests: write — gh pr create would 403 without it"
+
     def test_admission_pending_pr_step_is_queue_only(self, wf):
         """Static contract of the PR step: it exists exactly once between the
         compute heredoc and the catalog gate, it edits ONLY the allowlist (never
@@ -2500,3 +2539,25 @@ class TestAdmissionAllowlist:
         assert "SKIP phlix-plugin-fresh-new: admission PR already open" in r2.stdout, r2.stdout
         calls2 = log2.read_text().splitlines()
         assert not any("-X PUT" in ln for ln in calls2), f"already-open PR must not re-propose: {calls2}"
+
+        # (r2 MINOR-1) A queued name the served allowlist document ALREADY lists
+        # in .pending (stale queue artifact vs a merged-but-unadmitted proposal)
+        # must be written exactly once — the queue edit dedupes (jq unique), it
+        # does not merely sort. With the old `| sort` this assert reddens (two
+        # copies), which is the falsification tooth.
+        log3, put3 = tmp_path / "gh3.log", tmp_path / "put3.b64"
+        env3 = dict(base_env, GH_LOG=str(log3), GH_PUT_FILE=str(put3), GH_OPEN_PRS="",
+                    GH_ALLOWDOC=json.dumps({"admit": ["phlix-plugin-anidb"],
+                                           "pending": ["phlix-plugin-fresh-new"],
+                                           "retired": []}))
+        r3 = subprocess.run(["bash", str(tmp_path / "step.sh")], env=env3, cwd=work,
+                            capture_output=True, text=True, timeout=60)
+        assert r3.returncode == 0, f"{r3.stderr}\n{r3.stdout}"
+        assert "OPENED admission proposal for phlix-plugin-fresh-new" in r3.stdout, r3.stdout
+        assert any("-X PUT" in ln for ln in log3.read_text().splitlines()), \
+            "the dedupe scenario must still PUT the queued allowlist"
+        assert put3.exists(), "the dedupe scenario must still PUT the queued allowlist"
+        queued3 = json.loads(base64.b64decode(put3.read_text()).decode())
+        assert queued3["pending"].count("phlix-plugin-fresh-new") == 1, \
+            f"duplicate queue entry survived (unique, not sort): {queued3}"
+        assert queued3["admit"] == ["phlix-plugin-anidb"], f"admit must ride untouched: {queued3}"

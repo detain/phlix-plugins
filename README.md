@@ -202,8 +202,9 @@ download by the server) makes it *installable*; the **`verified` attestation**
   `.pending` (queued for review — an open proposal, no new one needed), and
   `.retired` (declined: never admitted, never re-queued; a retired name that
   already has catalog entries stops refreshing and ages at its last pin,
-  warned every run). The gate is fail-closed: a missing or malformed allowlist
-  aborts the run rather than fall back to topic-only admission. A discovered
+  warned every run). The gate is fail-closed: a missing file, unparseable JSON,
+  or malformed list shape aborts the run rather than fall back to topic-only
+  admission. A discovered
   repo that is simply unlisted never touches `plugins.json` — it is routed to
   a pending admission PR (next bullet). Before writing an entry the updater
   gates only the **pin-time subset**
@@ -373,7 +374,7 @@ simply skipped when unset):
 | `PHLIX_SKIP_FETCH` | any non-empty value — Phase B reads fixture state files instead of `gh`/`curl` |
 | `PHLIX_STATE_DIR` | where the Phase B state files AND the pristine `plugins.json` are read from (default `/tmp` — exactly what CI uses) |
 | `PHLIX_PHASE_B_ONLY` | any non-empty value — stop after Phase B, so Phase C merges can be re-run against the same captured state |
-| `PHLIX_ADMISSION_ALLOWLIST` | path to a fixture admission-allowlist JSON (`admit` / `pending` / `retired` arrays) — overrides the `scripts/admission-allowlist.json` a CI run loads from the checkout; names outside `.admit` are never merged, unlisted ones queue into the pending artifact instead. Missing or malformed, the run aborts fail-closed — the admission gate never silently opens |
+| `PHLIX_ADMISSION_ALLOWLIST` | path to a fixture admission-allowlist JSON (`admit` / `pending` / `retired` arrays) — overrides the `scripts/admission-allowlist.json` a CI run loads from the checkout; names outside `.admit` are never merged, unlisted ones queue into the pending artifact instead. A missing file, unparseable JSON, or malformed list shape aborts the run fail-closed — the admission gate never silently opens |
 | `GITHUB_WORKSPACE` | not a sim seam: the directory the rewritten `plugins.json` is **written** to (unset or blank → `.`, the current directory). In sim always point it at the scratch dir — run from the repo root without it, a changed run rewrites the checkout's `plugins.json` |
 
 ```bash

@@ -21,6 +21,7 @@ concurrency:
 
 permissions:
   contents: write
+  pull-requests: write
 
 jobs:
   update-checksums:
@@ -273,8 +274,10 @@ jobs:
            *   pending — names already queued for admission review (PR open, no new
            *               proposal needed)
            * retired — explicitly declined names: never admitted, never re-queued
-           * Fail closed: a missing/unreadable/malformed allowlist aborts the run —
-           * falling back to topic-only admission would re-open the exact hole.
+           * Fail closed: a missing file, unparseable JSON, or a malformed list
+           * shape aborts the run — falling back to topic-only admission would
+           * re-open the exact hole. An absent list key defaults to empty (an
+           * empty admit queues everything; it never admits anything).
            *
            * @return array{admit: list<string>, pending: list<string>, retired: list<string>}
            */
@@ -1510,7 +1513,7 @@ jobs:
               echo "SKIP $name: master allowlist already admits it (stale queue entry)"
               continue
             fi
-            new_allow=$(printf '%s' "$master_allow" | jq --arg n "$name" -c '.pending = (((.pending // []) + [$n]) | sort)')
+            new_allow=$(printf '%s' "$master_allow" | jq --arg n "$name" -c '.pending = (((.pending // []) + [$n]) | unique)')
             if [ -z "$new_allow" ]; then
               echo "::warning::could not build the queued allowlist for $name — proposal skipped"
               continue
