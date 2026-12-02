@@ -2079,6 +2079,119 @@ class TestWorkflowContract:
         assert "[sim: PHLIX_SKIP_FETCH" in census[0] and census[0].endswith("(CAT-9)"), census[0]
         assert "\n## Fetch census\n" in summary.read_text()
 
+    _TAG_CURRENCY_MARKER = (
+        "      - name: Tag currency \u2014 master vs latest published release tag\n"
+        "        run: |\n"
+    )
+
+    def _tag_currency_step(self, validate_wf):
+        """Extract the schema job's tag-currency step body, dedented (review
+        phlix-plugins-023, leg 5). The step is the schema job's last step, so it
+        runs to the pytest job header; same slice idiom as the pin-drift test."""
+        i = validate_wf.index(self._TAG_CURRENCY_MARKER) + len(self._TAG_CURRENCY_MARKER)
+        end = validate_wf.index("\n\n  pytest:", i)
+        return "\n".join(ln[10:] if ln.startswith(" " * 10) else ln
+                         for ln in validate_wf[i:end].splitlines()) + "\n"
+
+    def test_tag_currency_leg_is_disclosure_only_static_contract(self, validate_wf):
+        """(review phlix-plugins-023) Contract for the tag-currency step: it rides
+        the schema job (no `if:` — schedule events run it, which is the point:
+        bot pushes never re-trigger CI), the schema-job checkout carries
+        fetch-depth: 0 (load-bearing: the default shallow clone lacks the tag and
+        the ancestry), the body holds the ls-remote -> triplet-filter -> sort -V ->
+        rev-list arms with the 20-commit threshold, and the leg is DISCLOSURE-ONLY
+        — no `exit 1` anywhere — and executes no Python (estate PHP-first CI law;
+        the pytest mirror runs it locally, never the checksum/update fleet)."""
+        assert validate_wf.count(self._TAG_CURRENCY_MARKER) == 1
+        schema_slice = validate_wf[validate_wf.index("\n  schema:\n"):
+                                   validate_wf.index("\n  pytest:")]
+        assert self._TAG_CURRENCY_MARKER in schema_slice, "tag-currency step left the schema job"
+        assert validate_wf.count("\n          fetch-depth: 0\n") == 1, \
+            "fetch-depth: 0 must be schema-job-only (pin-drift/manifest keep cheap clones)"
+        assert "fetch-depth: 0" in schema_slice
+        body = self._tag_currency_step(validate_wf)
+        code = "\n".join(ln for ln in body.splitlines() if not self._is_comment(ln))
+        for arm in (
+            "git ls-remote --tags origin",
+            "sed 's#^refs/tags/##; s#\\^{}$##'",
+            "grep -E '^v[0-9]+\\.[0-9]+\\.[0-9]+$'",
+            "sort -V | tail -n 1",
+            "git rev-parse -q --verify",
+            "git rev-list --count",
+            "DISCLOSE_AT=20",
+            '"${ahead}" -ge "${DISCLOSE_AT}"',
+            "::warning::Tag currency: master leads the latest published release tag",
+            "is not published on origin",
+            "TAG_CURRENCY_DISCLOSE=1",
+        ):
+            assert arm in code, f"tag-currency contract arm lost: {arm!r}"
+        assert "exit 1" not in code, "tag currency is disclosure-only — a red arm is a regression"
+        assert code.rstrip().endswith("exit 0"), "leg must terminate on an explicit exit 0"
+        for ln in code.splitlines():
+            assert "python" not in ln.lower(), f"Python executes in the CI leg: {ln.strip()}"
+
+    def _run_tag_currency_fixture(self, validate_wf, tmp_path, ahead_total,
+                                  local_only_tags=()):
+        """Build a throwaway repo pair (bare origin + work clone) whose published
+        tag set and ancestry match the scenario, run the extracted step body
+        against it, and return the completed process."""
+        git = shutil.which("git")
+        if git is None or shutil.which("bash") is None:  # pragma: no cover
+            pytest.skip("git/bash unavailable in this venue")
+        git_dir = str(git).rsplit("/", 1)[0]
+        origin = tmp_path / "origin.git"
+        work = tmp_path / "work"
+        subprocess.run([git, "init", "--bare", str(origin)], check=True, capture_output=True)
+        subprocess.run([git, "-c", "init.defaultBranch=master", "init", str(work)],
+                       check=True, capture_output=True)
+
+        def git_work(*args):
+            subprocess.run([git, "-C", str(work), *args], check=True, capture_output=True)
+
+        (work / "plugins.json").write_text("{}")
+        git_work("add", "plugins.json")
+        git_work("commit", "-q", "-m", "seed")
+        git_work("tag", "v2.4.0")
+        for k in range(ahead_total):
+            git_work("commit", "-q", "--allow-empty", "-m", f"c{k}")
+        git_work("remote", "add", "origin", str(origin))
+        git_work("push", "-q", "origin", "master")
+        git_work("push", "-q", "origin", "v2.4.0")
+        for tag in local_only_tags:
+            git_work("tag", tag)
+        script = tmp_path / "tag_currency_step.sh"
+        script.write_text(self._tag_currency_step(validate_wf))
+        env = {"PATH": f"{git_dir}:/usr/bin:/bin", "HOME": str(tmp_path),
+               "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com",
+               "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.com"}
+        return subprocess.run(["bash", str(script)], cwd=work, env=env,
+                              capture_output=True, text=True, timeout=60)
+
+    def test_tag_currency_discloses_when_master_leads_beyond_threshold(self, validate_wf, tmp_path):
+        """Executable leg (scenario 1): 21 commits atop the published v2.4.0 must
+        emit the ::warning:: naming the tag and the exact count, set the DISCLOSE
+        marker, and STILL exit 0 — the leg observes, it never gates."""
+        r = self._run_tag_currency_fixture(validate_wf, tmp_path, ahead_total=21)
+        assert r.returncode == 0, f"disclosure leg turned red: {r.stderr}\n{r.stdout}"
+        assert "::warning::Tag currency: master leads the latest published release tag " \
+               "v2.4.0 by 21 commits" in r.stdout, r.stdout
+        assert "TAG_CURRENCY_DISCLOSE=1" in r.stdout
+        assert "OK:" not in r.stdout
+
+    def test_tag_currency_names_local_tags_missing_from_origin(self, validate_wf, tmp_path):
+        """Executable leg (scenario 2, the step's ls-remote-coverage arm): a tag
+        cut locally but never pushed (v2.5.0 over an older published v2.4.0) is
+        named in a warning, the below-threshold OK line still reports against the
+        PUBLISHED set, and the leg exits 0."""
+        r = self._run_tag_currency_fixture(validate_wf, tmp_path, ahead_total=2,
+                                           local_only_tags=("v2.5.0",))
+        assert r.returncode == 0, f"disclosure leg turned red: {r.stderr}\n{r.stdout}"
+        assert "::warning::Tag currency: local tag v2.5.0 is not published on origin" in r.stdout
+        assert "DISCLOSE: 1 local release tag(s) missing from origin's published set." in r.stdout
+        assert "TAG_CURRENCY_DISCLOSE=1" in r.stdout
+        assert "master leads the latest published release tag" not in r.stdout
+        assert "OK: master leads the latest published tag v2.4.0 by 2 commit(s)" in r.stdout
+
 
 class TestDistributedArtifactTicketBan:
     """(phlix-plugins-021 — review plugins-catalog) The distributed artifacts —

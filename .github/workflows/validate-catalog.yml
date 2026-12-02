@@ -22,6 +22,14 @@ name: Validate catalog
 #      `metadata`), a `settings.<name>` field carrying a key the strict settings
 #      schema forbids (e.g. an inert `managed` flag), a malformed `events[]`
 #      entry, etc. If any pinned manifest is invalid, CI fails.
+#   5. (disclosure-only, never a red gate) tag currency: `git ls-remote --tags`
+#      coverage of the local release tags, plus a warning when master leads the
+#      latest published vX.Y.Z tag by >= 20 commits. A catalog release is a TAG,
+#      not a push (README 'Publishing a catalog release'); the v2.4.0-era
+#      pathology was master carrying 144+ commits beyond the tag servers actually
+#      resolve, silently. Plain git/shell — no Python executes here (estate
+#      PHP-first CI law); the leg rides the schema job so it runs on schedule
+#      events too (review phlix-plugins-023).
 #
 # Trust-model containment (review phlix-plugins__seceng M-06):
 #   - Push triggers are scoped to master: a branch push elsewhere (or in a fork's
@@ -60,7 +68,10 @@ on:
   # re-validates the content release tags are cut from — the three data-trust
   # legs (schema, pin-drift re-hash, blocking manifest gate) all run on schedule
   # events; the pytest leg keeps its push/same-repo-PR guard (it executes repo
-  # Python; workflow content only changes on human pushes anyway). Off-peak
+  # Python; workflow content only changes on human pushes anyway). The schema job
+  # additionally carries the schedule-side tag-currency disclosure (leg 5) — bot
+  # pushes never re-trigger CI, so the nightly cron is the surface that notices a
+  # lagging release tag. Off-peak
   # minute, no new trust surface — minutes of runner time for continuous
   # attestation of master.
   # Window (review CAT-8): 06:47 UTC sits OUTSIDE the updater's 06:00 cron run
@@ -84,6 +95,12 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          # Full history AND tags: the tag-currency leg below diffs master against
+          # the latest published release tag — the default shallow checkout would
+          # carry neither the tag object nor the rev-list ancestry. Load-bearing
+          # for leg 5 (the pytest contract pins it); 407-commit repo, trivial cost.
+          fetch-depth: 0
 
       - name: Set up Node
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
@@ -125,6 +142,53 @@ jobs:
           # (name, version) pairs, not bare names, because the dev channel
           # intentionally duplicates plugin NAMES.
           jq -e -r -f scripts/catalog-gate.jq plugins.json
+
+      - name: Tag currency — master vs latest published release tag
+        run: |
+          # (review phlix-plugins-023, leg 5) Catalog releases are TAGS: servers
+          # resolve the official catalog at an immutable vX.Y.Z tag pinned in
+          # server code (README 'Publishing a catalog release'), the automation
+          # never tags, and bot pushes never re-trigger CI — so between human
+          # pushes only this job's nightly schedule run can notice the drift.
+          # DISCLOSURE-ONLY by design: every arm exits 0; a lagging tag is an
+          # observation for the maintainer, never a red gate. Plain git/shell,
+          # no Python executes (estate PHP-first CI law).
+          DISCLOSE_AT=20
+          remote_refs="$(git ls-remote --tags origin 2>/dev/null | cut -f2 || true)"
+          remote_tags="$(printf '%s\n' "${remote_refs}" \
+            | sed 's#^refs/tags/##; s#\^{}$##' | sort -u)"
+          published="$(printf '%s\n' "${remote_tags}" \
+            | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1)"
+          if [ -z "${published}" ]; then
+            echo "::warning::Tag currency: origin publishes no vX.Y.Z release tag at all — the catalog release ritual is owed (README 'Publishing a catalog release')"
+            echo "TAG_CURRENCY_DISCLOSE=1"
+            exit 0
+          fi
+          if ! git rev-parse -q --verify "refs/tags/${published}^{commit}" > /dev/null; then
+            echo "::warning::Tag currency: latest published tag ${published} is not resolvable in this checkout (schema-job fetch-depth: 0 is load-bearing)"
+            echo "TAG_CURRENCY_DISCLOSE=1"
+            exit 0
+          fi
+          ahead="$(git rev-list --count "${published}..HEAD")"
+          if [ "${ahead}" -ge "${DISCLOSE_AT}" ]; then
+            echo "::warning::Tag currency: master leads the latest published release tag ${published} by ${ahead} commits — the catalog release ritual is owed (README 'Publishing a catalog release')"
+            echo "TAG_CURRENCY_DISCLOSE=1"
+          else
+            echo "OK: master leads the latest published tag ${published} by ${ahead} commit(s) (below the ${DISCLOSE_AT}-commit disclosure threshold)."
+          fi
+          missing=0
+          while IFS= read -r tag; do
+            [ -n "${tag}" ] || continue
+            if ! printf '%s\n' "${remote_tags}" | grep -F -q -x "${tag}"; then
+              echo "::warning::Tag currency: local tag ${tag} is not published on origin (missing from git ls-remote --tags)"
+              missing=$((missing + 1))
+            fi
+          done < <(git tag -l 'v*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' || true)
+          if [ "${missing}" -gt 0 ]; then
+            echo "TAG_CURRENCY_DISCLOSE=1"
+            echo "DISCLOSE: ${missing} local release tag(s) missing from origin's published set."
+          fi
+          exit 0
 
   pytest:
     name: pytest catalog tests

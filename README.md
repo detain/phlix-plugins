@@ -286,6 +286,16 @@ To publish catalog changes to operators:
 3. Bump `OFFICIAL_PINNED_REF` in phlix-server to the new tag (or have operators
    set `PHLIX_PLUGINS_CATALOG_REF`).
 
+The nightly validation run watches this ritual for drift (tag-currency leg of
+the validate-catalog schema job): it names any local release tag missing from
+origin's published set, and emits a `::warning::` annotation when `master`
+leads the newest published `vX.Y.Z` tag by 20 or more commits. It is
+disclosure-only — a lagging tag never reddens CI, because publishing stays a
+human call — but a warning there means the catalog content reviewers see is
+not what installs actually resolve: the v2.4.0 era carried 144+ commits beyond
+the pinned tag with nothing saying so. When you see the warning, cut the next
+release tag and bump the server pin.
+
 ## Validating locally
 
 ```bash
