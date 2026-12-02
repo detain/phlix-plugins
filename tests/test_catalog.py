@@ -29,6 +29,12 @@ in the README and enforced by CI:
 13. Distributed-artifact prose: the files catalog consumers actually read
     (README.md, plugins.schema.json, plugins.json) never carry the estate's
     private review-ticket identifiers — see TestDistributedArtifactTicketBan
+14. Manifest job contract: the manifest gate's download/extract step runs under
+    pipefail with an INDEPENDENT curl-exit capture (fetch-to-temp, `|| rc=$?`,
+    `tar -xz -f`) so a failed download is named as a download failure — never
+    handed to tar's exit status and mis-reported as a missing plugin.json —
+    and its input guards refuse vacuous/unparseable catalogs; the executable
+    mirrors are TestWorkflowContract's test_manifest_contract_step_* tests
 """
 import json
 import re
@@ -1923,6 +1929,119 @@ class TestWorkflowContract:
         assert "FETCH-FAIL (TRANSIENT, not drift): curl exit 28" in r.stdout
         assert "DRIFT:" not in r.stdout and "e3b0c442" not in r.stdout
         assert "Transient fetch failure(s)" in r.stdout
+
+    def _manifest_contract_step(self, validate_wf):
+        """Extract the manifest job's download/extract step body, dedented. The
+        manifest job is the file's last job, so the step runs to EOF; cut at a
+        following job key (two-space indent after a blank line) if one is ever
+        added after it."""
+        marker = "      - name: Validate every pinned plugin's plugin.json against the manifest schema\n        run: |\n"
+        i = validate_wf.index(marker) + len(marker)
+        tail = validate_wf[i:]
+        m = re.search(r"\n\n {2}\S", tail)
+        src = tail[:m.start() + 1] if m else tail
+        return "\n".join(ln[10:] if ln.startswith(" " * 10) else ln for ln in src.splitlines()) + "\n"
+
+    def _run_manifest_contract_step(self, validate_wf, tmp_path, curl_rc=0):
+        """Execute the extracted step in a sandbox: fake curl serves a REAL gz
+        tarball (top-level dir, so --strip-components=1 yields work/plugin.json)
+        or exits curl_rc without writing; fake npx stands in for ajv. jq/tar/mktemp
+        are the real binaries."""
+        if shutil.which("bash") is None or shutil.which("jq") is None or shutil.which("tar") is None:  # pragma: no cover
+            pytest.skip("bash/jq/tar unavailable in this venue")
+        body = self._manifest_contract_step(validate_wf)
+        bindir = tmp_path / "bin"
+        bindir.mkdir()
+        curl = bindir / "curl"
+        curl.write_text(
+            "#!/bin/sh\n"
+            'if [ "${FAKE_CURL_RC:-0}" -ne 0 ]; then exit "$FAKE_CURL_RC"; fi\n'
+            'out=""\nprev=""\n'
+            'for a in "$@"; do [ "$prev" = "-o" ] && out="$a"; prev="$a"; done\n'
+            '[ -n "$out" ] && cp "$FAKE_TARBALL" "$out"\n'
+        )
+        curl.chmod(0o755)
+        npx = bindir / "npx"
+        npx.write_text("#!/bin/sh\necho 'fake ajv: manifest contract satisfied'\nexit 0\n")
+        npx.chmod(0o755)
+        staging = tmp_path / "staging" / "phlix-plugin-x"
+        staging.mkdir(parents=True)
+        (staging / "plugin.json").write_text(json.dumps({"name": "phlix-plugin-x"}))
+        archive = tmp_path / "payload.tar.gz"
+        subprocess.run(["tar", "-czf", str(archive), "-C", str(tmp_path / "staging"), "phlix-plugin-x"], check=True)
+        work = tmp_path / "work"
+        work.mkdir()
+        (work / "plugins.json").write_text(json.dumps({"schemaVersion": 2, "plugins": [
+            {"name": "p", "repo": "https://github.com/detain/phlix-plugin-x", "ref": "v1.0.0"}
+        ]}))
+        (tmp_path / "step.sh").write_text(body)
+        env = {"PATH": f"{bindir}:/usr/bin:/bin", "HOME": str(tmp_path),
+               "FAKE_TARBALL": str(archive), "FAKE_CURL_RC": str(curl_rc)}
+        return subprocess.run(["bash", str(tmp_path / "step.sh")], cwd=work, env=env,
+                              capture_output=True, text=True, timeout=60)
+
+    def test_manifest_contract_step_pins_the_rc_capture_idiom(self, validate_wf):
+        """(review phlix-plugins-016) Static contract for the manifest gate's
+        download/extract step: the step runs under pipefail, fetches to a temp
+        file with an INDEPENDENT curl-exit capture, extracts via `tar -xz -f` —
+        and never pipes curl into tar (there the pipeline status is tar's, so a
+        dead download could pass silently or misreport as a missing plugin.json)."""
+        body = self._manifest_contract_step(validate_wf)
+        code = "\n".join(ln for ln in body.splitlines() if not self._is_comment(ln))
+        assert "set -u -o pipefail" in code
+        for ln in code.splitlines():
+            if "set -u" in ln:
+                assert "pipefail" in ln, f"manifest step shell without pipefail: {ln.strip()}"
+            assert not ("curl" in ln and "tar " in ln), f"curl-fed tar pipeline: {ln.strip()}"
+            assert not (ln.lstrip().startswith("|") and "tar" in ln), f"tar pipeline continuation line: {ln.strip()}"
+        assert "curl -fsSL" in code and "|| rc=$?" in code
+        assert 'tarball="$(mktemp)"' in code and "trap 'rm -f \"${tarball}\"' EXIT" in code
+        assert 'tar -xz -f "${tarball}"' in code
+        assert 'if [ "${rc}" -ne 0 ]; then' in code
+        assert "could not download" in code
+
+    def test_manifest_contract_step_validates_a_pinned_entry(self, validate_wf, tmp_path):
+        """Executable mirror, green leg: curl hands over the real tarball and the
+        npx/ajv stub accepts — the step must visit the single pinned entry and
+        exit 0 with the full-coverage summary (guards included)."""
+        r = self._run_manifest_contract_step(validate_wf, tmp_path)
+        assert r.returncode == 0, f"{r.stderr}\n{r.stdout}"
+        assert "fake ajv: manifest contract satisfied" in r.stdout
+        assert "OK: p manifest is valid" in r.stdout
+        assert "All 1 pinned plugin manifests satisfy the manifest schema." in r.stdout
+
+    def test_manifest_contract_step_names_the_curl_failure_not_a_missing_manifest(self, validate_wf, tmp_path):
+        """Executable mirror, the phlix-plugins-016 tooth: curl exits 28 and writes
+        nothing. The step must blame the download with curl's own exit code and
+        red the run — the old curl|tar form fed that case to tar's status and
+        mis-reported a missing plugin.json instead."""
+        r = self._run_manifest_contract_step(validate_wf, tmp_path, curl_rc=28)
+        assert r.returncode == 1, f"{r.stderr}\n{r.stdout}"
+        assert "could not download" in r.stdout and "curl exit 28" in r.stdout
+        assert "has no plugin.json" not in r.stdout
+        assert "OK:" not in r.stdout and "INVALID:" not in r.stdout
+        assert "Refusing to pin." in r.stdout
+
+    def test_manifest_contract_step_refuses_vacuous_or_unparseable_input(self, validate_wf, tmp_path):
+        """Executable mirror of the input guards the blocking promise rests on:
+        a zero-entry catalog refuses the vacuous pass, and unparseable
+        plugins.json exits 1 with the 'cannot assert anything' error."""
+        if shutil.which("bash") is None or shutil.which("jq") is None:  # pragma: no cover
+            pytest.skip("bash/jq unavailable in this venue")
+        (tmp_path / "step.sh").write_text(self._manifest_contract_step(validate_wf))
+        work = tmp_path / "work"
+        work.mkdir()
+        env = {"PATH": "/usr/bin:/bin", "HOME": str(tmp_path)}
+        (work / "plugins.json").write_text(json.dumps({"schemaVersion": 2, "plugins": []}))
+        r = subprocess.run(["bash", str(tmp_path / "step.sh")], cwd=work, env=env,
+                           capture_output=True, text=True, timeout=60)
+        assert r.returncode == 1, f"{r.stderr}\n{r.stdout}"
+        assert "refusing vacuous manifest pass" in r.stderr
+        (work / "plugins.json").write_text("{ not json")
+        r = subprocess.run(["bash", str(tmp_path / "step.sh")], cwd=work, env=env,
+                           capture_output=True, text=True, timeout=60)
+        assert r.returncode == 1, f"{r.stderr}\n{r.stdout}"
+        assert "missing or unparseable" in r.stderr
 
     def test_fetch_census_line_on_a_sim_run(self, update_wf, plugins, tmp_path):
         """(CAT-9) End-to-end through the sim seam: the census line and its step

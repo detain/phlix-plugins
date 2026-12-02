@@ -318,7 +318,7 @@ jobs:
 
       - name: Validate every pinned plugin's plugin.json against the manifest schema
         run: |
-          set -u
+          set -u -o pipefail
           # Input guard (review phlix-plugins__devops M-03): this is the BLOCKING gate
           # that promises 'If any pinned manifest is invalid, CI fails' — but the loop
           # was fed by a process substitution, so a jq crash / unparseable / empty
@@ -335,14 +335,29 @@ jobs:
           fi
           fail=0
           checked=0
+          tarball="$(mktemp)"
+          trap 'rm -f "${tarball}"' EXIT
           while IFS=$'\t' read -r name repo ref; do
             checked=$((checked + 1))
             owner_repo="${repo#https://github.com/}"; owner_repo="${owner_repo%/}"
             url="https://github.com/${owner_repo}/archive/${ref}.tar.gz"
             echo "::group::${name} (${ref})"
             work="$(mktemp -d)"
-            if ! curl -fsSL --max-time 120 "${url}" | tar -xz -C "${work}" --strip-components=1; then
-              echo "ERROR: could not download/extract ${url}"
+            # Independent curl-exit capture (review phlix-plugins-016, same idiom
+            # as the pin-drift sibling above): piped into tar, the pipeline's exit
+            # status is TAR's — a failed or truncated download could leave tar
+            # exiting 0 on empty input, and the gate then mis-reported the dead
+            # download as 'has no plugin.json at the repo root'. Fetch to a temp
+            # file with curl's own rc first, then extract from the file.
+            : > "${tarball}"
+            rc=0
+            curl -fsSL --max-time 120 -o "${tarball}" "${url}" || rc=$?
+            if [ "${rc}" -ne 0 ]; then
+              echo "ERROR: could not download ${url} (curl exit ${rc})"
+              fail=1; rm -rf "${work}"; echo "::endgroup::"; continue
+            fi
+            if ! tar -xz -f "${tarball}" -C "${work}" --strip-components=1; then
+              echo "ERROR: could not extract tarball from ${url}"
               fail=1; rm -rf "${work}"; echo "::endgroup::"; continue
             fi
             if [ ! -f "${work}/plugin.json" ]; then
