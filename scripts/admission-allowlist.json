@@ -1,0 +1,27 @@
+{
+  "admit": [
+    "phlix-plugin-anidb",
+    "phlix-plugin-anilist",
+    "phlix-plugin-arctic-jade-theme",
+    "phlix-plugin-emerald-abyss-theme",
+    "phlix-plugin-example",
+    "phlix-plugin-jade-theme",
+    "phlix-plugin-lastfm",
+    "phlix-plugin-musicbrainz",
+    "phlix-plugin-myanimelist",
+    "phlix-plugin-mystic-jade-theme",
+    "phlix-plugin-obsidian-flame-theme",
+    "phlix-plugin-omdb",
+    "phlix-plugin-opensubtitles",
+    "phlix-plugin-phantom-mint",
+    "phlix-plugin-phantom-mint-theme",
+    "phlix-plugin-phantom-violet-theme",
+    "phlix-plugin-sample-theme",
+    "phlix-plugin-spectral-dusk-theme",
+    "phlix-plugin-trakt",
+    "phlix-plugin-void-bloom-theme",
+    "phlix-plugin-volcanic-ember-theme"
+  ],
+  "pending": [],
+  "retired": []
+}

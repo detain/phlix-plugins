@@ -36,6 +36,7 @@ in the README and enforced by CI:
     and its input guards refuse vacuous/unparseable catalogs; the executable
     mirrors are TestWorkflowContract's test_manifest_contract_step_* tests
 """
+import base64
 import json
 import re
 import shutil
@@ -1481,11 +1482,12 @@ class TestWorkflowContract:
         assert "strlen($value) > 80 ? substr($value, 0, 80)" in update_wf, (
             "logSafe must cap output at 80 chars"
         )
-        # def + 19 call sites (W-min85: 13; W-min86 tag-charset WARNs: +2; CAT-4
-        # stale-pin warning/summary names: +4); growth must be deliberate (rotate
-        # this pin). The -11 undiscovered-summary uses array_map('logSafe', ...) —
-        # callable-by-name, not counted here.
-        assert update_wf.count("logSafe(") == 20, "logSafe definition/call-site count moved"
+        # def + 21 call sites (W-min85: 13; W-min86 tag-charset WARNs: +2; CAT-4
+        # stale-pin warning/summary names: +4; S-registry-01 admission partition
+        # invalid-name guard: +1; S-registry-01 fail-closed allowlist abort: +1);
+        # growth must be deliberate (rotate this pin). The -11 undiscovered-summary
+        # uses array_map('logSafe', ...) — callable-by-name, not counted here.
+        assert update_wf.count("logSafe(") == 22, "logSafe definition/call-site count moved"
         for pin in (
             "(effective URL: '\" . logSafe($effective)",          # fork-guard refusal
             "raw output follows)\\n\" . logSafe($discoveryJson)",  # discovery dump
@@ -1506,14 +1508,18 @@ class TestWorkflowContract:
     def test_robustness_contract_exit_enumeration_is_exhaustive(self, update_wf):
         """(M-PHLIX-PLUGINS-24) The header contract must enumerate EVERY exit(1)
         cause. Pinned inventory: state-file write, discovery, all-skipped, JSON
-        decode, shape-invalid, JSON encode, catalog write = 7 sites -> the prose
+        decode, shape-invalid, JSON encode, catalog write, admission-allowlist
+        fail-closed, admission-queue write = 9 sites -> the prose
         set (discovery / state-file write / unparseable (invalid JSON or no
-        'plugins' array) / encode / catalog write / all-skipped)."""
-        assert update_wf.count("exit(1)") == 7, "exit(1) inventory moved; reconcile the header"
+        'plugins' array) / encode / catalog write / admission allowlist /
+        admission queue / all-skipped)."""
+        assert update_wf.count("exit(1)") == 9, "exit(1) inventory moved; reconcile the header"
         for pin in (
             "discovery failure, a state-file",
             "write failure, an unparseable catalog (invalid JSON",
             "array), a JSON encode failure, a catalog write",
+            "admission allowlist",
+            "admission-queue write failure",
         ):
             assert pin in update_wf, f"Robustness contract lost cause clause: {pin}"
 
@@ -1757,6 +1763,8 @@ class TestWorkflowContract:
         (state / f"tagged_ref_{fresh}.txt").write_text("b" * 40 + "\n")
         (state / f"tagged_sha256_{fresh}.txt").write_text("1" * 64 + "\n")
         (state / f"tagged_name_{fresh}.txt").write_text("v9.9.9\n")
+        allow = tmp_path / "allowlist.json"
+        allow.write_text(json.dumps({"admit": [fresh, frozen, uncataloged], "pending": [], "retired": []}))
         summary = tmp_path / "step_summary.md"
         summary.write_text("")
         env = {
@@ -1764,6 +1772,9 @@ class TestWorkflowContract:
             "PHLIX_STATE_DIR": str(state),
             "PHLIX_SKIP_FETCH": "1",
             "PHLIX_DISCOVERY_JSON": json.dumps([fresh, frozen, uncataloged]),
+            # S-registry-01: every discovered name is admitted so the skips under
+            # test stay Phase B fixture-skip semantics (nothing is partitioned out).
+            "PHLIX_ADMISSION_ALLOWLIST": str(allow),
             "GITHUB_WORKSPACE": str(tmp_path),
             "GITHUB_OUTPUT": str(tmp_path / "gh_output"),
             "GITHUB_STEP_SUMMARY": str(summary),
@@ -1832,7 +1843,9 @@ class TestWorkflowContract:
                          if not self._is_comment(ln))
         assert "exit(" not in tail and "$changed" not in tail
         # CAT-S6: the all-skipped red path must emit the census BEFORE its exit(1)
-        guard = update_wf.index("if (count($state) === 0) {")
+        # (S-registry-01 deliberate rotation: the guard is now queued-aware — it
+        # reddens only when nothing reached state AND nothing new was queued)
+        guard = update_wf.index("if (count($state) === 0 && count($queued) === 0) {")
         e = update_wf.index("exit(1);", guard)
         assert "emitFetchCensus();" in update_wf[guard:e], "all-skipped exit(1) path lost its census"
 
@@ -1875,6 +1888,10 @@ class TestWorkflowContract:
         state = tmp_path / "state"
         state.mkdir()
         (state / "plugins.json").write_text(json.dumps({"schemaVersion": 2, "plugins": []}))
+        allow = tmp_path / "allowlist.json"
+        # S-registry-01: the lone discovered name is admitted, so the red path is
+        # the all-skipped one under test, not the admission partition.
+        allow.write_text(json.dumps({"admit": ["phlix-plugin-no-fixture"], "pending": [], "retired": []}))
         summary = tmp_path / "step_summary.md"
         summary.write_text("")
         env = {
@@ -1882,6 +1899,7 @@ class TestWorkflowContract:
             "PHLIX_STATE_DIR": str(state),
             "PHLIX_SKIP_FETCH": "1",
             "PHLIX_DISCOVERY_JSON": json.dumps(["phlix-plugin-no-fixture"]),
+            "PHLIX_ADMISSION_ALLOWLIST": str(allow),
             "GITHUB_WORKSPACE": str(tmp_path),
             "GITHUB_OUTPUT": str(tmp_path / "gh_output"),
             "GITHUB_STEP_SUMMARY": str(summary),
@@ -2059,6 +2077,8 @@ class TestWorkflowContract:
         (state / f"ref_{name}.txt").write_text("a" * 40 + "\n")
         (state / f"sha256_{name}.txt").write_text("0" * 64 + "\n")
         (state / f"topics_{name}.json").write_text('["anime"]\n')
+        allow = tmp_path / "allowlist.json"
+        allow.write_text(json.dumps({"admit": [name], "pending": [], "retired": []}))
         summary = tmp_path / "step_summary.md"
         summary.write_text("")
         env = {
@@ -2066,6 +2086,7 @@ class TestWorkflowContract:
             "PHLIX_STATE_DIR": str(state),
             "PHLIX_SKIP_FETCH": "1",
             "PHLIX_DISCOVERY_JSON": json.dumps([name]),
+            "PHLIX_ADMISSION_ALLOWLIST": str(allow),
             "GITHUB_WORKSPACE": str(tmp_path),
             "GITHUB_OUTPUT": str(tmp_path / "gh_output"),
             "GITHUB_STEP_SUMMARY": str(summary),
@@ -2222,3 +2243,260 @@ class TestDistributedArtifactTicketBan:
             f"(banned families: M-PHLIX-PLUGINS-NN / LW-NNN, see phlix-plugins-021):\n"
             + "\n".join(f"  {h!r}" for h in hits[:5])
         )
+
+
+class TestAdmissionAllowlist:
+    """(phlix-plugins-001 / S-registry-01) The admission gate: topic discovery is
+    intersected with scripts/admission-allowlist.json, unlisted names are routed
+    to a pending-PR queue instead of direct plugins.json master commits, and the
+    PR step is a proposal emitter that never gates the checksum refresh."""
+
+    STEP_MARKER = (
+        "      - name: Open admission-pending PRs for unlisted discoveries\n"
+        "        env:\n"
+        "          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}\n"
+        "        run: |\n"
+    )
+    NAME_RE = re.compile(r"^phlix-plugin-[a-z0-9][a-z0-9-]*$")
+
+    @pytest.fixture()
+    def wf(self, repo_root):
+        return (repo_root / ".github/workflows/update-checksums.yml").read_text()
+
+    @classmethod
+    def _step_body(cls, wf):
+        i = wf.index(cls.STEP_MARKER) + len(cls.STEP_MARKER)
+        end = wf.index("      - name: Validate catalog before push", i)
+        return "\n".join(ln[10:] if ln.startswith(" " * 10) else ln
+                         for ln in wf[i:end].splitlines()) + "\n"
+
+    @staticmethod
+    def _code_lines(body):
+        return "\n".join(ln for ln in body.splitlines()
+                         if ln.strip() and not ln.strip().startswith("#"))
+
+    def _sim_env(self, tmp_path, state, allow_path, discovery):
+        return {
+            "PATH": "/usr/bin:/bin",
+            "PHLIX_STATE_DIR": str(state),
+            "PHLIX_SKIP_FETCH": "1",
+            "PHLIX_DISCOVERY_JSON": json.dumps(discovery),
+            "PHLIX_ADMISSION_ALLOWLIST": str(allow_path),
+            "GITHUB_WORKSPACE": str(tmp_path),
+            "GITHUB_OUTPUT": str(tmp_path / "gh_output"),
+            "GITHUB_STEP_SUMMARY": str(tmp_path / "step_summary.md"),
+        }
+
+    def _full_state_files(self, state, name):
+        """Fresh-name fixture set: dev entry refreshes; the tagged release row
+        lacks a tag manifest (deliberate release-only skip, still a green run)."""
+        (state / f"ref_{name}.txt").write_text("a" * 40 + "\n")
+        (state / f"sha256_{name}.txt").write_text("0" * 64 + "\n")
+        (state / f"topics_{name}.json").write_text('["anime"]\n')
+        (state / f"manifest_{name}.json").write_text(json.dumps({
+            "name": name, "type": "metadata-provider", "version": "9.9.9",
+            "phlix_min_server_version": "1.0.0",
+        }))
+        (state / f"tagged_ref_{name}.txt").write_text("b" * 40 + "\n")
+        (state / f"tagged_sha256_{name}.txt").write_text("1" * 64 + "\n")
+        (state / f"tagged_name_{name}.txt").write_text("v9.9.9\n")
+
+    def test_admission_allowlist_artifact_shape(self, repo_root, plugins):
+        """The committed allowlist parses as {admit, pending, retired} arrays of
+        regex-valid names; admit is sorted; pending is disjoint from admit and
+        retired; every cataloged name is admitted (the catalog may never carry a
+        name the gate would partition out — that is the fail-closed mirror)."""
+        data = json.loads((repo_root / "scripts/admission-allowlist.json").read_text())
+        assert set(data) == {"admit", "pending", "retired"}
+        for key in ("admit", "pending", "retired"):
+            entries = data[key]
+            assert isinstance(entries, list), f".{key} must be an array"
+            for entry in entries:
+                assert isinstance(entry, str) and self.NAME_RE.fullmatch(entry), \
+                    f".{key} carries invalid repo name {entry!r}"
+        assert data["admit"] == sorted(data["admit"]), ".admit must be sorted (review-diffable)"
+        assert not set(data["pending"]) & set(data["admit"]), \
+            "a name cannot be admitted and pending-queued at once"
+        assert not set(data["retired"]) & set(data["pending"]), \
+            "a retired name must not sit in the pending queue"
+        names = {entry["name"] for entry in plugins}
+        assert names <= set(data["admit"]), \
+            f"cataloged names missing from .admit: {sorted(names - set(data['admit']))}"
+
+    def test_admission_unlisted_repo_never_enters_plugins_json(self, wf, plugins, tmp_path):
+        """THE core law (phlix-plugins-001): a repo carrying the topic but not on
+        the allowlist is never merged into plugins.json — it is partitioned out,
+        named on stdout, and lands in the pending-admissions.json queue artifact
+        the PR step consumes. The admitted sibling still refreshes normally."""
+        php = shutil.which("php")
+        if php is None:  # pragma: no cover
+            pytest.skip("php binary unavailable in this venue")
+        admitted, probe = "phlix-plugin-anidb", "phlix-plugin-unlisted-probe"
+        assert admitted in {p["name"] for p in plugins}
+        script = tmp_path / "updater.php"
+        script.write_text(TestWorkflowContract._extract_updater_php(wf))
+        state = tmp_path / "state"
+        state.mkdir()
+        (state / "plugins.json").write_text(json.dumps({"schemaVersion": 2, "plugins": plugins}))
+        self._full_state_files(state, admitted)
+        allow = tmp_path / "allowlist.json"
+        allow.write_text(json.dumps({"admit": [admitted], "pending": [], "retired": []}))
+        summary = tmp_path / "step_summary.md"
+        summary.write_text("")
+        env = self._sim_env(tmp_path, state, allow, [admitted, probe])
+        r = subprocess.run([php, str(script)], env=env, capture_output=True,
+                           text=True, timeout=60)
+        assert r.returncode == 0, (
+            f"a queued name must never fail the refresh (exit {r.returncode}): {r.stderr}\n{r.stdout}"
+        )
+        assert f"PENDING-QUEUE {probe}" in r.stdout, r.stdout
+        assert "Admitted 1 repo(s) for catalog merge; 1 new name(s) queued" in r.stdout, r.stdout
+        queue = json.loads((tmp_path / "pending-admissions.json").read_text())
+        assert queue == {"pending": [probe]}, queue
+        out = json.loads((tmp_path / "plugins.json").read_text())
+        out_names = {entry["name"] for entry in out["plugins"]}
+        assert probe not in out_names, "unlisted discovery leaked into the catalog"
+        assert admitted in out_names, "the admitted sibling must still refresh"
+
+    def test_admission_retired_name_is_excluded_by_the_gate(self, wf, plugins, tmp_path):
+        """(S-registry-05 dependency) Retired names are excluded by the SAME
+        admission path: skipped like an invalid entry, never merged, never queued
+        anew — and because the repo is still cataloged and still discovered, the
+        stale-pin surfacing names it on the green run (signal, not gate)."""
+        php = shutil.which("php")
+        if php is None:  # pragma: no cover
+            pytest.skip("php binary unavailable in this venue")
+        keep, gone = "phlix-plugin-anidb", "phlix-plugin-lastfm"
+        names = {p["name"] for p in plugins}
+        assert keep in names and gone in names
+        script = tmp_path / "updater.php"
+        script.write_text(TestWorkflowContract._extract_updater_php(wf))
+        state = tmp_path / "state"
+        state.mkdir()
+        seed = json.dumps({"schemaVersion": 2, "plugins": plugins})
+        (state / "plugins.json").write_text(seed)
+        self._full_state_files(state, keep)
+        allow = tmp_path / "allowlist.json"
+        allow.write_text(json.dumps({"admit": [keep, gone], "pending": [], "retired": [gone]}))
+        summary = tmp_path / "step_summary.md"
+        summary.write_text("")
+        env = self._sim_env(tmp_path, state, allow, [keep, gone])
+        r = subprocess.run([php, str(script)], env=env, capture_output=True,
+                           text=True, timeout=60)
+        assert r.returncode == 0, f"{r.stderr}\n{r.stdout}"
+        assert f"SKIP {gone}: retired by admission allowlist" in r.stdout, r.stdout
+        assert f"PENDING-QUEUE {gone}" not in r.stdout, "a retired name must never re-queue"
+        queue = json.loads((tmp_path / "pending-admissions.json").read_text())
+        assert queue == {"pending": []}, queue
+        warn = [ln for ln in r.stdout.splitlines() if ln.startswith("::warning::stale-pin repos: ")]
+        assert len(warn) == 1 and gone in warn[0], \
+            f"retired-but-cataloged must surface as a stale pin: {warn}"
+        out = json.loads((tmp_path / "plugins.json").read_text())
+        seed_gone = [e for e in plugins if e["name"] == gone]
+        out_gone = [e for e in out["plugins"] if e["name"] == gone]
+        assert out_gone == seed_gone, "retired entries must stay byte-identical at their last pin"
+
+    def test_admission_gate_fails_closed_without_allowlist(self, wf, plugins, tmp_path):
+        """A missing/unreadable allowlist aborts the run red — the admission gate
+        never silently opens and merges the whole topic list."""
+        php = shutil.which("php")
+        if php is None:  # pragma: no cover
+            pytest.skip("php binary unavailable in this venue")
+        script = tmp_path / "updater.php"
+        script.write_text(TestWorkflowContract._extract_updater_php(wf))
+        state = tmp_path / "state"
+        state.mkdir()
+        (state / "plugins.json").write_text(json.dumps({"schemaVersion": 2, "plugins": plugins}))
+        missing = tmp_path / "definitely-not-here.json"
+        summary = tmp_path / "step_summary.md"
+        summary.write_text("")
+        env = self._sim_env(tmp_path, state, missing, ["phlix-plugin-anidb"])
+        r = subprocess.run([php, str(script)], env=env, capture_output=True,
+                           text=True, timeout=60)
+        assert r.returncode == 1, f"missing allowlist must fail closed: {r.stdout}"
+        assert "admission allowlist" in r.stderr and "fail closed" in r.stderr, r.stderr
+
+    def test_admission_pending_pr_step_is_queue_only(self, wf):
+        """Static contract of the PR step: it exists exactly once between the
+        compute heredoc and the catalog gate, it edits ONLY the allowlist (never
+        plugins.json, never git add/commit against the checkout), and it is a
+        proposal emitter — no exit 1 anywhere in its body."""
+        assert wf.count(self.STEP_MARKER) == 1, "admission PR step must exist exactly once"
+        body = self._step_body(wf)
+        code = self._code_lines(body)
+        for needle in ("admission-pending/", "gh pr create",
+                       "scripts/admission-allowlist.json", "pending-admissions.json"):
+            assert needle in body, f"PR step lost {needle!r}"
+        assert "git add" not in code and "git commit" not in code, \
+            "the queue step must not commit into the checkout"
+        assert "plugins.json" not in code, \
+            "the queue step touches only the allowlist — plugins.json must not appear in code"
+        assert "exit 1" not in code, "the proposal emitter must never gate the refresh"
+
+    def test_admission_pending_pr_step_queues_proposal(self, wf, tmp_path):
+        """Executable half: with a fake gh on PATH, one queued name yields a
+        branch off master + a contents-API PUT adding it to .pending + a PR — and
+        the allowlist written to master is NEVER touched (queue semantics).
+        Second scenario: an already-open PR means skip, no second proposal."""
+        if shutil.which("bash") is None or shutil.which("jq") is None:  # pragma: no cover
+            pytest.skip("bash/jq unavailable in this venue")
+        body = self._step_body(wf)
+        (tmp_path / "step.sh").write_text(body)
+        bindir = tmp_path / "bin"
+        bindir.mkdir()
+        gh = bindir / "gh"
+        gh.write_text(
+            "#!/bin/bash\n"
+            'printf \'gh %s\\n\' "$*" >> "$GH_LOG"\n'
+            'case "$*" in\n'
+            '  "pr list"*) if [ -n "${GH_OPEN_PRS:-}" ]; then printf \'%s\\n\' $GH_OPEN_PRS; fi ;;\n'
+            '  "api repos/detain/phlix-plugins/commits/master"*) printf \'a%.0s\' {1..40}; printf \'\\n\' ;;\n'
+            '  "api -X PUT"*) i=1; while [ $i -le $# ]; do'
+            ' if [ "${!i}" = "-f" ]; then j=$((i+1)); v=${@:$j:1};'
+            ' case "$v" in content=*) printf \'%s\' "${v#content=}" > "$GH_PUT_FILE" ;; esac; fi;'
+            ' i=$((i+1)); done; printf \'{}\\n\' ;;\n'
+            '  "api -X POST"*) printf \'{}\\n\' ;;\n'
+            '  "api "*git/refs/heads*) exit 1 ;;\n'
+            '  "api "*admission-allowlist.json*) c=$(printf \'%s\' "$GH_ALLOWDOC" | base64 -w0);'
+            ' printf \'{"sha":"BLOB1","content":"%s"}\\n\' "$c" ;;\n'
+            '  "pr create"*) printf \'https://github.invalid/detain/phlix-plugins/pull/1\\n\' ;;\n'
+            '  *) printf \'{}\\n\' ;;\n'
+            'esac\n'
+        )
+        gh.chmod(0o755)
+        work = tmp_path / "ws"
+        work.mkdir()
+        (work / "pending-admissions.json").write_text(json.dumps({"pending": ["phlix-plugin-fresh-new"]}))
+        allowdoc = json.dumps({"admit": ["phlix-plugin-anidb"], "pending": [], "retired": []})
+        base_env = {
+            "PATH": f"{bindir}:/usr/bin:/bin",
+            "HOME": str(tmp_path),
+            "GITHUB_WORKSPACE": str(work),
+            "GH_ALLOWDOC": allowdoc,
+        }
+
+        log, put = tmp_path / "gh.log", tmp_path / "put.b64"
+        env = dict(base_env, GH_LOG=str(log), GH_PUT_FILE=str(put), GH_OPEN_PRS="")
+        r = subprocess.run(["bash", str(tmp_path / "step.sh")], env=env, cwd=work,
+                           capture_output=True, text=True, timeout=60)
+        assert r.returncode == 0, f"{r.stderr}\n{r.stdout}"
+        assert "OPENED admission proposal for phlix-plugin-fresh-new" in r.stdout, r.stdout
+        calls = log.read_text().splitlines()
+        assert any("-X POST" in ln and "git/refs" in ln for ln in calls), calls
+        assert any("-X PUT" in ln and "admission-allowlist.json" in ln for ln in calls), calls
+        assert any("pr create" in ln and "admission-pending/phlix-plugin-fresh-new" in ln for ln in calls), calls
+        assert not any("plugins.json" in ln for ln in calls), \
+            f"the queue step must never call the API about plugins.json: {calls}"
+        queued = json.loads(base64.b64decode(put.read_text()).decode())
+        assert "phlix-plugin-fresh-new" in queued["pending"], queued
+        assert queued["admit"] == ["phlix-plugin-anidb"], "admit must be carried untouched"
+
+        log2, put2 = tmp_path / "gh2.log", tmp_path / "put2.b64"
+        env2 = dict(base_env, GH_LOG=str(log2), GH_PUT_FILE=str(put2),
+                    GH_OPEN_PRS="admission-pending/phlix-plugin-fresh-new")
+        r2 = subprocess.run(["bash", str(tmp_path / "step.sh")], env=env2, cwd=work,
+                            capture_output=True, text=True, timeout=60)
+        assert r2.returncode == 0, f"{r2.stderr}\n{r2.stdout}"
+        assert "SKIP phlix-plugin-fresh-new: admission PR already open" in r2.stdout, r2.stdout
+        calls2 = log2.read_text().splitlines()
+        assert not any("-X PUT" in ln for ln in calls2), f"already-open PR must not re-propose: {calls2}"

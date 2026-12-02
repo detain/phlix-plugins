@@ -184,11 +184,29 @@ is a **catalog generator**, not a checksum fixer: it rebuilds every *discovered*
 plugin's entry from the plugin repo's current state, then pushes when anything
 moved.
 
-- **Admission contract:** discovery admits a repo iff it is in the `detain` org,
-  carries the `phlix-plugin` topic, and is **not archived** (the Phase A topic
+Admission runs on a four-rung trust ladder, and each rung is curated by a
+different actor: the **topic** (self-declared by a repo owner) makes a plugin
+*visible*; the **admission allowlist** (`scripts/admission-allowlist.json`,
+owner-curated through human commits) makes it *catalog-eligible*; the
+**pin + digest** (`ref` + `artifactSha256`, mechanical, re-verified on every
+download by the server) makes it *installable*; the **`verified` attestation**
+(a human catalog maintainer's review) vouches for its *content*.
+
+- **Admission contract:** discovery makes a repo visible; admission is the
+  second, curated gate. A repo enters the catalog iff it is in the `detain`
+  org, carries the `phlix-plugin` topic, is **not archived** (the Phase A topic
   search keeps only `archived == false`; Phase B re-confirms the repo is still
-  `detain`-owned at that name). There is no allow-list step — the topic IS the
-  opt-in. Before writing an entry the updater gates only the **pin-time subset**
+  `detain`-owned at that name) **and** is listed in the admission allowlist
+  [`scripts/admission-allowlist.json`](scripts/admission-allowlist.json) —
+  owner-curated, human commits only, three lists: `.admit` (catalog-eligible),
+  `.pending` (queued for review — an open proposal, no new one needed), and
+  `.retired` (declined: never admitted, never re-queued; a retired name that
+  already has catalog entries stops refreshing and ages at its last pin,
+  warned every run). The gate is fail-closed: a missing or malformed allowlist
+  aborts the run rather than fall back to topic-only admission. A discovered
+  repo that is simply unlisted never touches `plugins.json` — it is routed to
+  a pending admission PR (next bullet). Before writing an entry the updater
+  gates only the **pin-time subset**
   of the manifest contract: a parseable `plugin.json` whose `name` (if present;
   the tagged re-check requires it) equals the repo name and matches the
   plugin-name pattern, a `type` the catalog enum can represent, and a semver
@@ -200,6 +218,20 @@ moved.
   trust-root note above). A repo that is archived or loses its topic drops out
   of discovery: its existing entries are kept unchanged (named every run in a
   `WARN … absent from discovery` line), not removed — see *Hand-repinning* below.
+- **Pending admission proposals:** when discovery returns a valid plugin-named
+  repo that is neither admitted, already queued (`.pending`), nor declined
+  (`.retired`), the run records it in `pending-admissions.json` (a workspace
+  artifact, not a catalog change) and a follow-up step opens one PR per name on
+  its own branch `admission-pending/<name>` that adds the name to the
+  allowlist's `.pending` list. Merging such a PR only **queues** the name;
+  moving it into `.admit` admits it (the next scheduled run then catalogs it at
+  the default-deny `verified: false` start state), moving it into `.retired`
+  declines it permanently, and closing the PR without an allowlist edit simply
+  means the next discovery run re-proposes it. The proposal step edits the
+  allowlist through the GitHub contents API on the proposal branch — the
+  generated `plugins.json` and its canonical gate are never touched by it —
+  and it is a signal, never a gate: every per-name failure is a warning and a
+  continue, so the checksum refresh stays green regardless.
 - **Per discovered plugin:** a `release` entry at the latest semver tag (version
   read from that tag's `plugin.json`, `ref` = the tag commit, `artifactSha256` =
   sha256 of the codeload `archive/<ref>.tar.gz` bytes), plus a `dev` entry pinned
@@ -329,9 +361,10 @@ python3 -m pytest tests/ -v --tb=short --cov=. --cov-report=term-missing
 The updater is ~1,100 lines of PHP living inside a YAML heredoc — deliberate (the
 PHP-first single-job law keeps it next to its trigger), but it is still fully
 runnable **off** GitHub Actions against fixtures. Extract the script, then drive
-it with the four `PHLIX_*` simulation seams the script reads, plus
+it with the five `PHLIX_*` simulation seams the script reads, plus
 `GITHUB_WORKSPACE` (not a sim seam — the Actions variable naming where the
-rewrite is **written**; `GITHUB_OUTPUT` / `GITHUB_STEP_SUMMARY` are optional and
+rewrite and the `pending-admissions.json` queue artifact are **written**;
+`GITHUB_OUTPUT` / `GITHUB_STEP_SUMMARY` are optional and
 simply skipped when unset):
 
 | Env var | Effect |
@@ -340,6 +373,7 @@ simply skipped when unset):
 | `PHLIX_SKIP_FETCH` | any non-empty value — Phase B reads fixture state files instead of `gh`/`curl` |
 | `PHLIX_STATE_DIR` | where the Phase B state files AND the pristine `plugins.json` are read from (default `/tmp` — exactly what CI uses) |
 | `PHLIX_PHASE_B_ONLY` | any non-empty value — stop after Phase B, so Phase C merges can be re-run against the same captured state |
+| `PHLIX_ADMISSION_ALLOWLIST` | path to a fixture admission-allowlist JSON (`admit` / `pending` / `retired` arrays) — overrides the `scripts/admission-allowlist.json` a CI run loads from the checkout; names outside `.admit` are never merged, unlisted ones queue into the pending artifact instead. Missing or malformed, the run aborts fail-closed — the admission gate never silently opens |
 | `GITHUB_WORKSPACE` | not a sim seam: the directory the rewritten `plugins.json` is **written** to (unset or blank → `.`, the current directory). In sim always point it at the scratch dir — run from the repo root without it, a changed run rewrites the checkout's `plugins.json` |
 
 ```bash
@@ -354,6 +388,10 @@ php -l "$scratch/updater.php"
 #    (state-file layout documented in the heredoc; digests may be literal test
 #    values in sim — Phase B is skipped, nothing re-hashes them)
 cp plugins.json "$scratch/plugins.json"
+#    the admission gate must be pointed at a fixture allowlist — the default
+#    path is the checkout's scripts/admission-allowlist.json; CI reads that,
+#    a sim usually wants a small one admitting just the simulated name
+printf '{"admit":["phlix-plugin-anidb"],"pending":[],"retired":[]}\n' > "$scratch/allowlist.json"
 printf '%s\n' "$(printf 'a%.0s' $(seq 1 40))" > "$scratch/ref_phlix-plugin-anidb.txt"
 printf '%s\n' "$(printf '0%.0s' $(seq 1 64))" > "$scratch/sha256_phlix-plugin-anidb.txt"
 printf '%s\n' '["anime","metadata"]' > "$scratch/topics_phlix-plugin-anidb.json"
@@ -361,8 +399,11 @@ printf '%s\n' '["anime","metadata"]' > "$scratch/topics_phlix-plugin-anidb.json"
 # 3. run the merge with GITHUB_WORKSPACE pointed at the SCRATCH copy — never
 #    the checkout (the pristine read comes from PHLIX_STATE_DIR, the write goes
 #    to GITHUB_WORKSPACE; both are $scratch here) — and read the rewrite back
-#    as a diff
+#    as a diff. The run also writes $scratch/pending-admissions.json: the
+#    admission queue artifact (names discovered but unlisted — empty here,
+#    since the fixture allowlist admits the one simulated repo)
 PHLIX_STATE_DIR="$scratch" PHLIX_SKIP_FETCH=1 PHLIX_DISCOVERY_JSON='["phlix-plugin-anidb"]' \
+  PHLIX_ADMISSION_ALLOWLIST="$scratch/allowlist.json" \
   GITHUB_WORKSPACE="$scratch" php "$scratch/updater.php"
 diff "$scratch/plugins.json" plugins.json
 ```

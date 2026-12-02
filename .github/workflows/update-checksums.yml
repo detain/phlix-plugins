@@ -94,7 +94,11 @@ jobs:
           declare(strict_types=1);
 
           // Phlix plugin catalog updater. Phases:
-          //   A. Discover candidate plugin repos (GitHub topic search, org:detain)
+          //   A. Discover candidate plugin repos (GitHub topic search, org:detain),
+          //      then gate them through the admission allowlist
+          //      (scripts/admission-allowlist.json): only .admit names (minus
+          //      .retired) are fetched and merged; unlisted discoveries are routed
+          //      to pending admission PRs, never into the catalog directly
           //   B. Per-repo fetch: default branch + topics -> head sha -> dev tarball +
           //      manifest; git tags -> latest semver tag -> tagged tarball + manifest
           //   C. Merge into the catalog. Each plugin repo contributes up to TWO entries
@@ -112,8 +116,10 @@ jobs:
           // per-repo failure prints "SKIP <name>: reason" and continues with the next
           // repo. The script exits 1 only for: discovery failure, a state-file
           // write failure, an unparseable catalog (invalid JSON or no 'plugins'
-          // array), a JSON encode failure, a catalog write failure, or a run where
-          // every discovered repo was skipped/failed. Entries are never removed except
+          // array), a JSON encode failure, a catalog write failure, a missing or
+          // malformed admission allowlist, an admission-queue write failure, or a
+          // run where every discovered, admitted repo was skipped or failed and
+          // nothing was queued for admission. Entries are never removed except
           // stale release entries (same name as a plugin with tags, version != "dev" &&
           // != latest tag version); entries of plugins absent from discovery are never
           // touched.
@@ -248,6 +254,57 @@ jobs:
               // Local verification aid: run Phase B, write state files, exit before
               // merging (lets Phase C be run repeatedly against the same state).
               return envOr('PHLIX_PHASE_B_ONLY', '') !== '';
+          }
+
+          function admissionAllowlistPath(): string
+          {
+              // Local simulation override; CI uses the committed checkout copy.
+              $override = getenv('PHLIX_ADMISSION_ALLOWLIST');
+              if (is_string($override) && trim($override) !== '') {
+                  return trim($override);
+              }
+              return envOr('GITHUB_WORKSPACE', '.') . '/scripts/admission-allowlist.json';
+          }
+
+          /**
+           * The admission gate (phlix-plugins-001): the topic makes a repo visible,
+           * this allowlist makes it catalog-eligible. Three curated lists, one file:
+           *   admit   — names the updater may fetch and merge into plugins.json
+           *   pending — names already queued for admission review (PR open, no new
+           *               proposal needed)
+           * retired — explicitly declined names: never admitted, never re-queued
+           * Fail closed: a missing/unreadable/malformed allowlist aborts the run —
+           * falling back to topic-only admission would re-open the exact hole.
+           *
+           * @return array{admit: list<string>, pending: list<string>, retired: list<string>}
+           */
+          function loadAdmissionLists(): array
+          {
+              $path = admissionAllowlistPath();
+              $raw = is_file($path) ? file_get_contents($path) : false;
+              $doc = is_string($raw) ? json_decode($raw, true) : null;
+              $lists = ['admit' => [], 'pending' => [], 'retired' => []];
+              if (is_array($doc)) {
+                  foreach (array_keys($lists) as $key) {
+                      $value = $doc[$key] ?? [];
+                      if (!is_array($value)) {
+                          $doc = null;
+                          break;
+                      }
+                      foreach ($value as $entry) {
+                          if (!is_string($entry) || !preg_match(PLUGIN_NAME_RE, $entry)) {
+                              $doc = null;
+                              break 2;
+                          }
+                      }
+                      $lists[$key] = array_values($value);
+                  }
+              }
+              if ($doc === null) {
+                  fwrite(STDERR, 'ERROR: admission allowlist missing, unreadable, or malformed at ' . logSafe($path) . " (fail closed: the catalog merge refuses to run without the admission gate)\n");
+                  exit(1);
+              }
+              return $lists;
           }
 
           function writeStateFile(string $path, string $contents): void
@@ -637,7 +694,8 @@ jobs:
           }
 
           // ---------------------------------------------------------------------------
-          // Phase A: discover candidate repos (topic search scoped to the detain org)
+          // Phase A: discover candidate repos (topic search scoped to the detain org),
+          // then partition them through the admission allowlist (gate, not a hint)
           // ---------------------------------------------------------------------------
           $discoveryJson = getenv('PHLIX_DISCOVERY_JSON');
           if ($discoveryJson === false || trim($discoveryJson) === '') {
@@ -651,10 +709,6 @@ jobs:
           }
           echo 'Discovered ' . count($repos) . " candidate repo(s)\n";
 
-          // ---------------------------------------------------------------------------
-          // Phase B: per-repo fetch -> dev trio (HEAD) + tagged trio (latest semver tag)
-          // + topics; state files written to stateDir() (fixture mode reads the same layout)
-          // ---------------------------------------------------------------------------
           $state = [];
           // Stale-pin accounting (review CAT-4): every per-repo SKIP is logged and the
           // job carries on (robustness contract), so a repo that keeps failing leaves
@@ -670,7 +724,50 @@ jobs:
                   $skipped[$skipName] = $scope;
               }
           };
+
+          // ---------------------------------------------------------------------------
+          // Admission partition (phlix-plugins-001): the topic is discovery, the
+          // admission allowlist is the gate. Only .admit names (minus .retired) are
+          // fetched and merged; unlisted discoveries are collected into $queued and
+          // routed to pending admission PRs at job end — never into the catalog.
+          // Names already in .pending are queued proposals (no new PR). $repos stays
+          // the raw discovery list so the undiscovered/stale-pin accounting at job end
+          // still sees everything the topic search returned.
+          // ---------------------------------------------------------------------------
+          $allow = loadAdmissionLists();
+          $admitted = [];
+          $queued = [];
           foreach ($repos as $name) {
+              if (!is_string($name) || !preg_match(PLUGIN_NAME_RE, $name)) {
+                  echo 'SKIP ' . logSafe(is_string($name) ? $name : var_export($name, true)) . ": invalid repo name\n";
+                  $noteSkip(is_string($name) ? $name : var_export($name, true), 'all');
+                  continue;
+              }
+              if (in_array($name, $allow['retired'], true)) {
+                  echo 'SKIP ' . $name . ": retired by admission allowlist — not admitted, not queued\n";
+                  $noteSkip($name, 'all');
+                  continue;
+              }
+              if (in_array($name, $allow['admit'], true)) {
+                  $admitted[] = $name;
+                  continue;
+              }
+              if (in_array($name, $allow['pending'], true)) {
+                  echo 'PENDING ' . $name . ": already queued in the admission allowlist — no new proposal\n";
+                  continue;
+              }
+              $queued[] = $name;
+          }
+          if ($queued !== []) {
+              echo 'PENDING-QUEUE ' . implode(', ', $queued) . " — unlisted discoveries routed to admission PRs (no catalog commit)\n";
+          }
+          echo 'Admitted ' . count($admitted) . ' repo(s) for catalog merge; ' . count($queued) . " new name(s) queued for admission review\n";
+
+          // ---------------------------------------------------------------------------
+          // Phase B: per-repo fetch -> dev trio (HEAD) + tagged trio (latest semver tag)
+          // + topics; state files written to stateDir() (fixture mode reads the same layout)
+          // ---------------------------------------------------------------------------
+          foreach ($admitted as $name) {
               if (!is_string($name) || !preg_match(PLUGIN_NAME_RE, $name)) {
                   echo 'SKIP ' . logSafe(is_string($name) ? $name : var_export($name, true)) . ": invalid repo name\n";
                   $noteSkip(is_string($name) ? $name : var_export($name, true), 'all');
@@ -824,7 +921,7 @@ jobs:
               $state[$name] = $stateEntry;
           }
 
-          if (count($state) === 0) {
+          if (count($state) === 0 && count($queued) === 0) {
               fwrite(STDERR, "ERROR: all discovered repos were skipped or failed — nothing to merge (auth/network problem?)\n");
               emitFetchCensus(); // CAT-S6: the red run is where the census explains the most
               exit(1);
@@ -1214,6 +1311,34 @@ jobs:
                   . implode(', ', array_map('logSafe', array_keys($undiscovered))) . "\n";
           }
 
+          // Admission queue artifact (phlix-plugins-001): the names partitioned out
+          // of the catalog path, written for the 'Open admission-pending PRs' step
+          // that runs after this script. A run with nothing queued still writes the
+          // empty list (idempotent input for that step). These names never reach
+          // plugins.json: the catalog merge loop only iterates state built from
+          // $admitted. Warning-and-signal by placement — the write sits ahead of the
+          // stale-pin/census blocks, which stay gate-free by their own contract pins.
+          $queuePath = envOr('GITHUB_WORKSPACE', '.') . '/pending-admissions.json';
+          $queueJson = json_encode(['pending' => array_values($queued)], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
+          if ($queueJson === false || file_put_contents($queuePath, $queueJson . "\n") === false) {
+              fwrite(STDERR, 'ERROR: could not write the admission queue to ' . $queuePath . "\n");
+              exit(1);
+          }
+          if ($queued !== []) {
+              $admissionSummary = getenv('GITHUB_STEP_SUMMARY');
+              if (is_string($admissionSummary) && $admissionSummary !== '') {
+                  $admissionMd = "## Admission queue\n\nDiscovered but not on the admission allowlist — one admission PR is proposed per name (merging it only queues the name; moving it into `.admit` admits it to the catalog at the default-deny verified:false state, moving it into `.retired` declines it permanently):\n\n";
+                  foreach ($queued as $queueName) {
+                      if (is_string($queueName) && preg_match(PLUGIN_NAME_RE, $queueName)) {
+                          $admissionMd .= '- `' . $queueName . "`\n";
+                      }
+                  }
+                  if (file_put_contents($admissionSummary, $admissionMd, FILE_APPEND) === false) {
+                      echo "WARN: could not append the admission queue to GITHUB_STEP_SUMMARY (non-fatal)\n";
+                  }
+              }
+          }
+
           // Stale-pin surfacing (review CAT-4): name every repo skipped this run whose
           // catalog entries therefore stayed at their last pin — on GREEN runs too,
           // where nobody reads the mid-log SKIP lines. A whole-repo skip stales every
@@ -1324,6 +1449,107 @@ jobs:
               $appendOutput("UPDATED=\n");
           }
           PHPEOF
+
+      - name: Open admission-pending PRs for unlisted discoveries
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # Admission PR queue (phlix-plugins-001): the updater no longer commits
+          # newly discovered repos into plugins.json on master. The compute step
+          # partitions topic discoveries against scripts/admission-allowlist.json
+          # and writes unlisted names to pending-admissions.json in the workspace;
+          # this step turns each queued name into a proposal PR on its own branch
+          # admission-pending/<name>, adding the name to the allowlist's .pending
+          # list ONLY (the contents API is used deliberately — the checkout's
+          # plugins.json working tree is never touched, so the 6-hourly generated
+          # file and its canonical gate stay undisturbed).
+          # Semantics: merging a queued PR only QUEUES the name. A human moves it
+          # into .admit to admit it (the next updater run then catalogs it at the
+          # default-deny verified:false state) or into .retired to decline it
+          # permanently; closing without an allowlist edit means the next discovery
+          # run re-proposes it. GITHUB_TOKEN pushes from these branches never
+          # re-trigger CI — that is by design: the human review IS the admission
+          # gate. And this whole step is a proposal emitter, never a gate: every
+          # failure is a ::warning:: and a continue; the checksum refresh must
+          # stay green no matter how the queue botching goes.
+          set -u
+          queue_file="${GITHUB_WORKSPACE:-.}/pending-admissions.json"
+          if [ ! -f "$queue_file" ]; then
+            echo "No admission queue artifact present (simulation or early exit) — nothing to propose"
+            exit 0
+          fi
+          names=$(jq -r '(.pending // [])[]' "$queue_file" 2>/dev/null || true)
+          if [ -z "$names" ]; then
+            echo "Admission queue is empty — nothing to propose"
+            exit 0
+          fi
+          open_heads=$(gh pr list --repo detain/phlix-plugins --state open --json headRefName --jq '.[].headRefName' 2>/dev/null || true)
+          while IFS= read -r name; do
+            [ -n "$name" ] || continue
+            if ! [[ "$name" =~ ^phlix-plugin-[a-z0-9][a-z0-9-]*$ ]]; then
+              echo "::warning::admission queue name '$name' is malformed — proposal skipped"
+              continue
+            fi
+            head_branch="admission-pending/${name}"
+            if printf '%s\n' "$open_heads" | grep -qxF "$head_branch"; then
+              echo "SKIP $name: admission PR already open on $head_branch"
+              continue
+            fi
+            master_sha=$(gh api repos/detain/phlix-plugins/commits/master --jq .sha 2>/dev/null || true)
+            if [ -z "$master_sha" ]; then
+              echo "::warning::could not read master sha — admission proposal for $name skipped"
+              continue
+            fi
+            master_doc=$(gh api "repos/detain/phlix-plugins/contents/scripts/admission-allowlist.json?ref=${master_sha}" 2>/dev/null || true)
+            master_allow=$(printf '%s' "$master_doc" | jq -r .content 2>/dev/null | base64 -d 2>/dev/null || true)
+            if ! printf '%s' "$master_allow" | jq -e '.admit | type == "array"' >/dev/null 2>&1; then
+              echo "::warning::admission allowlist on master is unreadable — refusing a blind queue edit for $name"
+              continue
+            fi
+            if printf '%s' "$master_allow" | jq -e --arg n "$name" '(.admit // []) | index($n)' >/dev/null 2>&1; then
+              echo "SKIP $name: master allowlist already admits it (stale queue entry)"
+              continue
+            fi
+            new_allow=$(printf '%s' "$master_allow" | jq --arg n "$name" -c '.pending = (((.pending // []) + [$n]) | sort)')
+            if [ -z "$new_allow" ]; then
+              echo "::warning::could not build the queued allowlist for $name — proposal skipped"
+              continue
+            fi
+            b64=$(printf '%s\n' "$new_allow" | base64 -w0)
+            if gh api "repos/detain/phlix-plugins/git/refs/heads/${head_branch}" >/dev/null 2>&1; then
+              # Branch survives from an earlier (maybe closed) proposal — edit on top
+              # of the branch's own file state.
+              ref_doc=$(gh api "repos/detain/phlix-plugins/contents/scripts/admission-allowlist.json?ref=${head_branch}" 2>/dev/null || true)
+            else
+              gh api -X POST repos/detain/phlix-plugins/git/refs -f "ref=refs/heads/${head_branch}" -f "sha=${master_sha}" >/dev/null 2>&1 || {
+                echo "::warning::could not create branch $head_branch — admission proposal for $name skipped"
+                continue
+              }
+              ref_doc="$master_doc"
+            fi
+            put_sha=$(printf '%s' "$ref_doc" | jq -r .sha 2>/dev/null || true)
+            if [ -z "$put_sha" ] || [ "$put_sha" = "null" ]; then
+              echo "::warning::no allowlist blob sha for $head_branch — admission proposal for $name skipped"
+              continue
+            fi
+            if ! gh api -X PUT "repos/detain/phlix-plugins/contents/scripts/admission-allowlist.json" \
+              -f "message=chore(admission): queue $name for catalog admission review" \
+              -f "branch=${head_branch}" -f "sha=${put_sha}" -f "content=${b64}" >/dev/null 2>&1; then
+              echo "::warning::could not queue $name on $head_branch — admission proposal for $name skipped"
+              continue
+            fi
+            body_file=$(mktemp)
+            printf 'Repo `%s` carries the phlix-plugin topic but is not on the admission allowlist.\n\nThis PR only **queues** the name in `.pending` — it adds nothing to the catalog files themselves.\n\n- To admit: move the name into `.admit` (the next updater run then catalogs it at verified:false, the default-deny start state).\n- To decline permanently: move it into `.retired`.\n- Closing without an allowlist edit means the next discovery run re-proposes it.\n' "$name" > "$body_file"
+            if ! gh pr create --repo detain/phlix-plugins --head "$head_branch" --base master \
+              --title "Plugin admission pending: $name" --body-file "$body_file" >/dev/null 2>&1; then
+              rm -f "$body_file"
+              echo "::warning::allowlist queued on $head_branch but opening the PR failed — a later run will retry"
+              continue
+            fi
+            rm -f "$body_file"
+            echo "OPENED admission proposal for $name: $head_branch"
+          done <<< "$names"
+          exit 0
 
       - name: Validate catalog before push
         if: steps.compute.outputs.changed == 'true'
