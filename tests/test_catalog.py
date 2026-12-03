@@ -38,7 +38,8 @@ in the README and enforced by CI:
 15. Catalog-gate negative suite: scripts/catalog-gate.jq is the canonical
     structural refusal invoked by BOTH workflows (schema job + updater
     pre-push/re-gate); every law it enforces — canonical order, unique
-    (name, version) pairs, dev-never-verified, ref/sha/version shapes — is
+    (name, version) pairs, dev-never-verified, ref/sha/version shapes, and the
+    name/repo-basename cross-check — is
     pinned to actually REJECT a one-law mutation of an otherwise-valid
     catalog, plain jq on the same command line CI pins. A silently dead arm
     ships poisoned bytes, and bot pushes never re-trigger CI, so the refusals
@@ -2653,6 +2654,10 @@ class TestCatalogGateNegative:
     order cannot mis-attribute. The control proves the live plugins.json and
     the synthetic base both pass, so a red mutation is never a harness
     false-accusation.
+
+    The name/repo-basename family (S-registry-07) additionally proves the
+    exemption path in BOTH directions: divergence refused by default, admitted
+    only through the in-gate NAME_BASENAME_OVERRIDES list.
     """
 
     GATE = "scripts/catalog-gate.jq"
@@ -2778,3 +2783,89 @@ class TestCatalogGateNegative:
         assert "no .plugins array" in result.stderr, (
             "refused by runtime accident, not by the named law (expected "
             f"'no .plugins array'): stderr={result.stderr!r}")
+
+    # --- name/repo-basename cross-check law (phlix-plugins-008 /
+    # S-registry-07). The updater can only ever write repo =
+    # 'https://github.com/detain/' + name, so a committed divergence is a
+    # HAND edit pointing an entry at a different repo than it claims — a
+    # mislabel every consumer would then install under a false name. The gate
+    # refuses it at a NAMED law, and the only exemption is the in-gate
+    # NAME_BASENAME_OVERRIDES list (human curation; empty today).
+
+    @pytest.mark.parametrize("mutate", [
+        # Keep the entry name, swap the repo onto ANOTHER plugin's basename:
+        # REPO_RE shape, canonical order and (name, version) uniqueness all
+        # still pass — only the basename law can catch this face.
+        pytest.param(_gate_neg_set_field(2, repo="https://github.com/detain/phlix-plugin-alpha"),
+                     id="repo-basename-swap"),
+        # Keep the repo, rename the entry away from its basename: 'betz'
+        # still sorts last and stays unique — again only the basename law
+        # refuses.
+        pytest.param(_gate_neg_set_field(2, name="phlix-plugin-betz"),
+                     id="name-renamed-away"),
+    ])
+    def test_gate_negative_name_basename_mislabel_refused(self, repo_root, tmp_path, mutate):
+        """A name/repo-basename divergence is refused rc != 0 AND at the
+        NAMED law, so a dead basename arm cannot hide behind the shape/order
+        arms it follows in the pipeline."""
+        path = tmp_path / "plugins.json"
+        path.write_text(json.dumps(mutate(_gate_neg_catalog())))
+        result = self._run_gate(repo_root, path)
+        assert result.returncode != 0, (
+            "gate ACCEPTED a name/repo-basename mislabel it exists to refuse: "
+            f"stdout={result.stdout!r} stderr={result.stderr!r}")
+        assert "name/repo-basename mismatch" in result.stderr, (
+            "refused at the WRONG arm (expected 'name/repo-basename mismatch'): "
+            f"stderr={result.stderr!r}")
+
+    def test_gate_negative_name_basename_override_admits_divergence(self, repo_root, tmp_path):
+        """The exemption is TEETH-BEARING in both directions: the shipped
+        gate refuses the mislabeled catalog (control, so the arm stays proven
+        live), while the SAME catalog passes once the offending entry name is
+        listed in NAME_BASENAME_OVERRIDES — proving the override def is wired
+        into the refusal, not a decorative comment."""
+        cat = _gate_neg_set_field(
+            2, repo="https://github.com/detain/phlix-plugin-alpha")(_gate_neg_catalog())
+        path = tmp_path / "plugins.json"
+        path.write_text(json.dumps(cat))
+        shipped = self._run_gate(repo_root, path)
+        assert shipped.returncode != 0, (
+            "control lost: the shipped gate no longer refuses the mislabel the "
+            f"override test starts from: stdout={shipped.stdout!r}")
+        gate_text = (repo_root / self.GATE).read_text()
+        needle = "def NAME_BASENAME_OVERRIDES: [];"
+        assert needle in gate_text, "gate lost the exact empty-override def this test rewrites"
+        variant = tmp_path / "gate-override.jq"
+        variant.write_text(gate_text.replace(
+            needle, 'def NAME_BASENAME_OVERRIDES: ["phlix-plugin-beta"];'))
+        jq = shutil.which("jq")
+        if jq is None:  # pragma: no cover - ubuntu runners ship jq
+            pytest.skip("jq binary unavailable in this venue")
+        admitted = subprocess.run(
+            [jq, "-e", "-r", "-f", str(variant), str(path)],
+            capture_output=True, text=True, timeout=60,
+        )
+        assert admitted.returncode == 0, (
+            "NAME_BASENAME_OVERRIDES exemption is DEAD — the override gate "
+            f"still refused the admitted divergence: stderr={admitted.stderr!r}")
+        assert "OK: 3 entries" in admitted.stdout, admitted.stdout
+
+    def test_gate_name_basename_live_catalog_passes(self, repo_root):
+        """The acceptance half: the LIVE plugins.json passes the gate rc 0,
+        AND a python mirror over the entries confirms every entry's name
+        equals its repo basename, honoring exactly the exemptions the gate
+        itself declares (parsed from the gate text, so the two views can
+        never drift)."""
+        live = self._run_gate(repo_root, repo_root / "plugins.json")
+        assert live.returncode == 0, \
+            f"basename law reddens the live catalog CI ships green: stderr={live.stderr!r}"
+        gate_text = (repo_root / self.GATE).read_text()
+        m = re.search(r"def NAME_BASENAME_OVERRIDES: \[(.*?)\];", gate_text, re.DOTALL)
+        assert m, "gate no longer declares NAME_BASENAME_OVERRIDES in the parsed form"
+        overrides = json.loads("[" + m.group(1) + "]")
+        plugins = json.loads((repo_root / "plugins.json").read_text())["plugins"]
+        for entry in plugins:
+            basename = entry["repo"].rstrip("/").rsplit("/", 1)[-1]
+            assert basename == entry["name"] or entry["name"] in overrides, (
+                "live catalog carries an un-declared name/repo divergence: "
+                f"{entry['name']!r} vs repo {entry['repo']!r}")

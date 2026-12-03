@@ -15,6 +15,11 @@
 #     name/ref/artifactSha256/repo/version patterns, type enum, the tags
 #     charset/count bounds (M-PHLIX-PLUGINS-12), and the
 #     dev-entries-are-never-verified law,
+#   * an entry's `name` does not equal its repo basename — the updater always
+#     derives repo as 'https://github.com/detain/' + name, so a mismatch is a
+#     hand-edited entry CLAIMING one plugin while POINTING at another repo
+#     (supply-chain mislabel); NAME_BASENAME_OVERRIDES below is the only
+#     lawful exemption — law added by S-registry-07 (phlix-plugins-008), or
 #   * entries are out of canonical order (name asc, dev last within name,
 #     version tie-break — byte-equivalent to the update-checksums PHP usort
 #     comparator AND to the jq sort the old inline gate pinned), or
@@ -33,6 +38,16 @@ def REPO_RE: "^https://github\\.com/detain/phlix-plugin-[a-z0-9][a-z0-9-]*/?$";
 def TAG_RE: "^[a-z0-9](?:[a-z0-9._-]{0,48}[a-z0-9])?$";
 def TAG_MAX: 20;
 def badstr($f; $re): (getpath([$f]) | (type == "string" and test($re)) | not);
+
+# Entries named here are LAWFULLY exempt from the name/repo-basename law
+# below (e.g. a time-boxed admission while a repo rename/redirect settles).
+# The list is empty today. The updater can never emit a mismatch — it builds
+# repo as 'https://github.com/detain/' . $name — so anything listed here is
+# by definition a hand-curated override and must be justified in review.
+def NAME_BASENAME_OVERRIDES: [];
+# Repo basename; the optional trailing slash is stripped BEFORE capture so a
+# "repo/" form (legal under REPO_RE) can never capture null and slip past.
+def repo_basename: sub("/$"; "") | capture("/(?<b>[^/]+)$").b;
 
 .plugins as $p
 | if ($p | type) != "array" then
@@ -62,6 +77,15 @@ def badstr($f; $re): (getpath([$f]) | (type == "string" and test($re)) | not);
     + ([$bad[] | ((.name // "?") + "@" + (.version // "?"))] | join(", "))
     | halt_error(1)
   else . end
+| ([$p[] | select(
+    ((.name as $n | (NAME_BASENAME_OVERRIDES | index($n))) == null)
+    and ((.repo | repo_basename) != .name)
+  )]) as $mislabel
+| if ($mislabel | length) > 0 then
+    "ERROR: name/repo-basename mismatch — entry `name` must equal its repo basename (NAME_BASENAME_OVERRIDES is the only exemption): "
+    + ([$mislabel[] | (.name + " -> " + .repo)] | join(", "))
+    | halt_error(1)
+  else . end
 | ($p | map([.name, .version])) as $pairs
 | ($p | sort_by([.name, (if .version == "dev" then 1 else 0 end), .version])) as $sorted
 | if $p != $sorted then
@@ -72,5 +96,5 @@ def badstr($f; $re): (getpath([$f]) | (type == "string" and test($re)) | not);
     + ([$pairs[] | select(. as $kv | ([$pairs[] | select(. == $kv)] | length) > 1)] | unique | tostring)
     | halt_error(1)
   else
-    "OK: \($pairs | length) entries — valid JSON, canonical order (name, dev-last within name, version tie-break), schema-shape mirror clean (incl. dev-never-verified), no duplicate (name, version) pairs."
+    "OK: \($pairs | length) entries — valid JSON, canonical order (name, dev-last within name, version tie-break), schema-shape mirror clean (incl. dev-never-verified), no duplicate (name, version) pairs, name matches repo basename (NAME_BASENAME_OVERRIDES consulted)."
   end
