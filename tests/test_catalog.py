@@ -46,6 +46,7 @@ in the README and enforced by CI:
     need their own coverage — see TestCatalogGateNegative
 """
 import base64
+import copy
 import json
 import re
 import shutil
@@ -322,14 +323,20 @@ class TestOptionalFields:
 class TestLockstepRefSha:
     """Tests for the ref + artifactSha256 lockstep rule."""
 
-    def test_ref_and_sha256_exist_together(self, plugins):
-        """If ref exists, artifactSha256 must also exist (and vice versa)."""
-        for plugin in plugins:
-            has_ref = "ref" in plugin
-            has_sha = "artifactSha256" in plugin
-            assert has_ref == has_sha, (
-                f"Plugin {plugin.get('name', 'unknown')}: ref and artifactSha256 must both be present or both absent"
-            )
+    def test_ref_and_sha256_are_jointly_required_by_the_schema(self, schema_json):
+        """(phlix-plugins-024) The retired data loop checked that ref and
+        artifactSha256 are present-or-absent together over the LIVE catalog —
+        vacuous: the schema requires both unconditionally, so no entry the
+        schema admits could ever trip it. Pin the actual mechanism instead:
+        `required` names ref AND artifactSha256 jointly. The one-sided
+        absences this law exists to refuse carry real teeth as schema-driven
+        rows in the TestEdgeCases table (ref-missing-artifact-present /
+        artifact-missing-ref-present), judged by the committed schema itself."""
+        required = schema_json["$defs"]["plugin"]["required"]
+        assert "ref" in required, "schema no longer requires ref — lockstep law lost"
+        assert "artifactSha256" in required, (
+            "schema no longer requires artifactSha256 — lockstep law lost"
+        )
 
     def test_no_additional_properties_on_plugins(self, plugins, schema_json):
         """Plugins must not have unexpected properties beyond the schema."""
@@ -401,94 +408,157 @@ class TestSpecificPlugins:
             assert len(plugin["tags"]) > 0, f"Plugin {plugin['name']} has empty tags"
 
 
+# ---------------------------------------------------------------------------
+# Schema-driven edge-case table (phlix-plugins-024 / S-registry-21).
+#
+# The retired TestEdgeCases asserted five hand-typed dicts against their own
+# literals — pass counts with zero information: a mutant schema that dropped
+# the semver pattern could not be caught by "is the string I just typed a
+# string?". Every case now travels through the REAL committed
+# plugins.schema.json via jsonschema, reusing the one-law-mutation harness
+# style S-registry-06 established for TestCatalogGateNegative: one synthetic
+# base entry, exactly ONE mutation per row, an expected verdict, and
+# test_mutant_schema_caught proving each committed pattern is load-bearing
+# for at least one rejection.
+# ---------------------------------------------------------------------------
+
+def _edge_plugin(**overrides):
+    """A catalog entry satisfying every committed schema law. A kwarg set to
+    None DELETES that field (field-absence mutations); any other value
+    overrides it. Table rows apply exactly one override."""
+    entry = {
+        "name": "phlix-plugin-edge",
+        "title": "Edge Case Plugin",
+        "type": "metadata-provider",
+        "repo": "https://github.com/detain/phlix-plugin-edge",
+        "ref": "a" * 40,
+        "artifactSha256": "b" * 64,
+        "version": "1.0.0",
+        "minServerVersion": "1.0.0",
+        "author": "edge",
+        "tags": ["edge"],
+    }
+    for key, value in overrides.items():
+        if value is None:
+            entry.pop(key, None)
+        else:
+            entry[key] = value
+    return entry
+
+
+def _edge_row(case_id, expect_valid, **overrides):
+    """Table row: (id, catalog wrapping one mutated entry, expect-valid?)."""
+    catalog = {
+        "schemaVersion": 2,
+        "name": "Edge Case Catalog",
+        "plugins": [_edge_plugin(**overrides)],
+    }
+    return (case_id, catalog, expect_valid)
+
+
+def _edge_validates(catalog, schema):
+    """True when jsonschema accepts the catalog under the given schema."""
+    try:
+        jsonschema.validate(catalog, schema)
+        return True
+    except jsonschema.ValidationError:
+        return False
+
+
+# The committed schema's verdict on each one-law mutation. Expect-valid rows
+# re-cover exactly the ground the retired literal tests claimed (they now
+# pass through jsonschema, so a schema that loosens reddens them); the
+# expect-invalid rows fill the genuine holes the finding named —
+# maxServerVersion strictness and prerelease strictness had only ever been
+# asserted against copied-regex literals — plus the one-sided ref/sha
+# absences that made the old TestLockstepRefSha data loop vacuous.
+_EDGE_ROWS = [
+    _edge_row("optional-fields-absent", True, author=None, tags=None),
+    _edge_row("deprecation-message-string", True,
+              deprecationMessage="Use phlix-plugin-other instead"),
+    _edge_row("deprecation-message-empty-string", True, deprecationMessage=""),
+    _edge_row("max-server-version-semver", True, maxServerVersion="2.0.0"),
+    _edge_row("tags-empty-array", True, tags=[]),
+    _edge_row("semver-prerelease-and-build-accepted", True,
+              version="1.0.0-alpha.1+build.5", minServerVersion="1.0.0-alpha"),
+    _edge_row("prerelease-leading-zero", False, version="1.0.0-01"),
+    _edge_row("prerelease-empty", False, version="1.0.0-"),
+    _edge_row("prerelease-empty-identifier", False, version="1.0.0-alpha..1"),
+    _edge_row("build-metadata-empty", False, version="1.0.0+"),
+    _edge_row("version-two-component", False, version="1.0"),
+    _edge_row("version-v-prefixed", False, version="v1.0.0"),
+    _edge_row("min-server-version-leading-zero", False, minServerVersion="01.0.0"),
+    _edge_row("max-server-version-two-component", False, maxServerVersion="2.0"),
+    _edge_row("max-server-version-too-many-parts", False, maxServerVersion="1.0.0.0"),
+    _edge_row("max-server-version-not-string", False, maxServerVersion=2),
+    _edge_row("deprecation-message-not-string", False,
+              deprecationMessage=["use phlix-plugin-other instead"]),
+    _edge_row("tags-not-array", False, tags="edge"),
+    _edge_row("tags-item-not-string", False, tags=[1]),
+    _edge_row("tag-uppercase", False, tags=["UPPER"]),
+    _edge_row("author-not-string", False, author=["edge"]),
+    _edge_row("unknown-field", False, unknownField="should be rejected"),
+    _edge_row("ref-uppercase", False, ref="A" * 40),
+    _edge_row("artifact-sha-too-short", False, artifactSha256="0" * 63),
+    _edge_row("ref-missing-artifact-present", False, ref=None),
+    _edge_row("artifact-missing-ref-present", False, artifactSha256=None),
+    _edge_row("min-server-version-missing", False, minServerVersion=None),
+]
+
+_EDGE_CASE_TABLE = [
+    pytest.param(catalog, expect_valid, id=case_id)
+    for case_id, catalog, expect_valid in _EDGE_ROWS
+]
+
+
 class TestEdgeCases:
-    """Tests for edge cases using explicit plugin data."""
+    """Schema-driven edge cases: (mutation, expect-valid?) pairs judged by
+    the committed plugins.schema.json through jsonschema — never by
+    self-asserted literals and never by regexes copied into the test."""
 
-    def test_deprecation_message_is_string(self):
-        """deprecationMessage field must be a string when present."""
-        # Construct a plugin with deprecationMessage to test the validation branch
-        plugin = {
-            "name": "phlix-plugin-test",
-            "title": "Test Plugin",
-            "type": "metadata-provider",
-            "repo": "https://github.com/detain/phlix-plugin-test",
-            "ref": "0" * 40,
-            "artifactSha256": "0" * 64,
-            "version": "1.0.0",
-            "deprecationMessage": "Use phlix-plugin-other instead",
-            "author": "test",
-            "tags": ["test"]
-        }
-        assert isinstance(plugin["deprecationMessage"], str)
-        assert plugin["deprecationMessage"] == "Use phlix-plugin-other instead"
+    @pytest.mark.parametrize("catalog, expect_valid", _EDGE_CASE_TABLE)
+    def test_entry_verdict_matches_committed_schema(self, schema_json, catalog, expect_valid):
+        """One law mutated per row; the REAL schema renders the verdict:
+        expect-valid rows pass jsonschema.validate, expect-invalid rows must
+        raise ValidationError. test_mutant_schema_caught proves each refusal
+        below is carried by the committed schema, not by the harness."""
+        if expect_valid:
+            jsonschema.validate(catalog, schema_json)
+        else:
+            with pytest.raises(jsonschema.ValidationError):
+                jsonschema.validate(catalog, schema_json)
 
-    def test_max_server_version_is_valid_semver(self):
-        """maxServerVersion field must be valid semver when present."""
-        plugin = {
-            "name": "phlix-plugin-test",
-            "title": "Test Plugin",
-            "type": "metadata-provider",
-            "repo": "https://github.com/detain/phlix-plugin-test",
-            "ref": "0" * 40,
-            "artifactSha256": "0" * 64,
-            "version": "1.0.0",
-            "minServerVersion": "1.0.0",
-            "maxServerVersion": "2.0.0",
-            "author": "test",
-            "tags": ["test"]
-        }
-        SEMVER_PATTERN = re.compile(
-            r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-(?:(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\+[0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*)?$"
+    @pytest.mark.parametrize("drop", [
+        "version", "minServerVersion", "maxServerVersion", "ref",
+        "artifactSha256", "tags",
+    ])
+    def test_mutant_schema_caught(self, schema_json, drop):
+        """Teeth (S-registry-21 acceptance): delete the `pattern` law of one
+        field from a deep copy of the committed schema and re-run every
+        expect-invalid row through the mutant. The pattern-dropped copy MUST
+        convict differently than the committed schema — at least one row the
+        committed schema refuses must sail through the mutant, proving that
+        row's rejection is carried by the schema artifact itself. A table
+        that kept its verdicts under the mutant would be the theater this
+        family was rewritten to end: schema loosening would ship unnoticed.
+        (The tags charset law lives on items, not on the array, hence the
+        branch.)"""
+        mutant = copy.deepcopy(schema_json)
+        prop = mutant["$defs"]["plugin"]["properties"][drop]
+        if "pattern" in prop:
+            del prop["pattern"]
+        else:
+            del prop["items"]["pattern"]
+        acquitted = [
+            case_id
+            for case_id, catalog, expect_valid in _EDGE_ROWS
+            if not expect_valid and _edge_validates(catalog, mutant)
+        ]
+        assert acquitted, (
+            f"dropping the {drop!r} pattern convicted nothing differently — "
+            "no edge-case row depends on that committed schema pattern "
+            "(the table is not schema-driven for this field)"
         )
-        assert SEMVER_PATTERN.match(plugin["maxServerVersion"])
-
-    def test_deprecation_message_empty_string_is_valid(self):
-        """deprecationMessage can be an empty string."""
-        plugin = {
-            "name": "phlix-plugin-test",
-            "title": "Test Plugin",
-            "type": "metadata-provider",
-            "repo": "https://github.com/detain/phlix-plugin-test",
-            "ref": "0" * 40,
-            "artifactSha256": "0" * 64,
-            "version": "1.0.0",
-            "deprecationMessage": "",
-            "author": "test",
-            "tags": ["test"]
-        }
-        assert isinstance(plugin["deprecationMessage"], str)
-
-    def test_tags_can_be_empty_array(self):
-        """tags can be an empty array (though not recommended)."""
-        plugin = {
-            "name": "phlix-plugin-test",
-            "title": "Test Plugin",
-            "type": "metadata-provider",
-            "repo": "https://github.com/detain/phlix-plugin-test",
-            "ref": "0" * 40,
-            "artifactSha256": "0" * 64,
-            "version": "1.0.0",
-            "tags": [],
-            "author": "test"
-        }
-        assert isinstance(plugin["tags"], list)
-
-    def test_optional_fields_all_absent_is_valid(self):
-        """Plugin can have only required fields."""
-        plugin = {
-            "name": "phlix-plugin-minimal",
-            "title": "Minimal Plugin",
-            "type": "metadata-provider",
-            "repo": "https://github.com/detain/phlix-plugin-minimal",
-            "ref": "a" * 40,
-            "artifactSha256": "b" * 64,
-            "version": "0.1.0",
-            "minServerVersion": "1.0.0"
-        }
-        # This should satisfy all required field checks
-        required_fields = {"name", "title", "type", "repo", "ref", "artifactSha256", "version", "minServerVersion"}
-        for field in required_fields:
-            assert field in plugin
 
 
 class TestSchemaValidation:
@@ -832,51 +902,6 @@ class TestCatalogOperations:
                 jsonschema.validate(build([bad]), schema_json)
         with pytest.raises(jsonschema.ValidationError):
             jsonschema.validate(build([f"t{i}" for i in range(21)]), schema_json)
-
-class TestOriginalMethodsWithOptionalFields:
-    """Tests that invoke original test methods with optional fields present.
-
-    These tests ensure the conditional branches in the original test methods
-    (which iterate over plugins looking for optional fields) are fully covered.
-    """
-
-    def test_max_server_version_branch_is_covered(self):
-        """Invoke original maxServerVersion test with plugins containing that field."""
-        # Create a plugin with maxServerVersion present
-        plugin_with_max_version = {
-            "name": "phlix-plugin-test",
-            "title": "Test Plugin",
-            "type": "metadata-provider",
-            "repo": "https://github.com/detain/phlix-plugin-test",
-            "ref": "a" * 40,
-            "artifactSha256": "b" * 64,
-            "version": "1.0.0",
-            "minServerVersion": "1.0.0",
-            "maxServerVersion": "2.0.0"
-        }
-
-        # Instantiate the original test class and call the method directly
-        test_instance = TestServerVersion()
-        # The method iterates over plugins, so pass a list with our plugin
-        test_instance.test_max_server_version_is_valid_semver_if_present([plugin_with_max_version])
-
-    def test_deprecation_message_branch_is_covered(self):
-        """Invoke original deprecationMessage test with plugins containing that field."""
-        # Create a plugin with deprecationMessage present
-        plugin_with_deprecation = {
-            "name": "phlix-plugin-test",
-            "title": "Test Plugin",
-            "type": "metadata-provider",
-            "repo": "https://github.com/detain/phlix-plugin-test",
-            "ref": "a" * 40,
-            "artifactSha256": "b" * 64,
-            "version": "1.0.0",
-            "deprecationMessage": "Use phlix-plugin-other instead"
-        }
-
-        # Instantiate the original test class and call the method directly
-        test_instance = TestOptionalFields()
-        test_instance.test_deprecation_message_is_string_if_present([plugin_with_deprecation])
 
 
 class TestOperatorFacingFieldTruth:
