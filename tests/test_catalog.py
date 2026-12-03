@@ -2743,3 +2743,38 @@ class TestCatalogGateNegative:
         assert expect in result.stderr, (
             f"refused at the WRONG arm (expected {expect!r}): "
             f"stderr={result.stderr!r}")
+
+    def test_gate_negative_empty_plugins_array_refused(self, repo_root, tmp_path):
+        """(S-registry-06 r1, finding phlix-plugins-003) The EMPTY arm is a
+        named refusal law ("a zero-entry loop is never a validation" — the
+        gate's own header) and was the one silently-poisoning shape an updater
+        bug actually computes. A dead empty arm accepted {"plugins": []} with
+        rc 0 ("OK: 0 entries") and every downstream consumer woke to an
+        emptied catalog. Run the UNMUTATED gate against that payload: rc != 0
+        AND the empty law owns the refusal."""
+        path = tmp_path / "plugins.json"
+        path.write_text(json.dumps({"plugins": []}))
+        result = self._run_gate(repo_root, path)
+        assert result.returncode != 0, (
+            "gate ACCEPTED an empty-plugins catalog — the vacuous-pass arm is "
+            f"dead: stdout={result.stdout!r} stderr={result.stderr!r}")
+        assert "plugins array is empty" in result.stderr, (
+            "refused at the WRONG arm (expected the empty-array law): "
+            f"stderr={result.stderr!r}")
+
+    def test_gate_negative_non_array_plugins_refused(self, repo_root, tmp_path):
+        """(S-registry-06 r1, finding phlix-plugins-003) The TYPE arm refuses
+        non-array .plugins at the NAMED law. Without this pin a {"plugins":
+        {}}-shaped payload is rejected only by accident (a downstream jq
+        runtime error exiting 5), and a dead type arm could attribute a dict
+        to the wrong law entirely — the suite's own standard is "refuses at
+        the RIGHT arm". rc != 0 AND stderr names "no .plugins array"."""
+        path = tmp_path / "plugins.json"
+        path.write_text(json.dumps({"plugins": {}}))
+        result = self._run_gate(repo_root, path)
+        assert result.returncode != 0, (
+            "gate ACCEPTED a non-array .plugins — the type arm is dead: "
+            f"stdout={result.stdout!r} stderr={result.stderr!r}")
+        assert "no .plugins array" in result.stderr, (
+            "refused by runtime accident, not by the named law (expected "
+            f"'no .plugins array'): stderr={result.stderr!r}")
