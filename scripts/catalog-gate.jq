@@ -19,7 +19,7 @@
 #     derives repo as 'https://github.com/detain/' + name, so a mismatch is a
 #     hand-edited entry CLAIMING one plugin while POINTING at another repo
 #     (supply-chain mislabel); NAME_BASENAME_OVERRIDES below is the only
-#     lawful exemption — law added by S-registry-07 (phlix-plugins-008), or
+#     lawful exemption — law added by S-registry-07 (phlix-plugins-008),
 #   * entries are out of canonical order (name asc, dev last within name,
 #     version tie-break — byte-equivalent to the update-checksums PHP usort
 #     comparator AND to the jq sort the old inline gate pinned), or
