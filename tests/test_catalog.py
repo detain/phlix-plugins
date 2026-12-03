@@ -38,8 +38,8 @@ in the README and enforced by CI:
 15. Catalog-gate negative suite: scripts/catalog-gate.jq is the canonical
     structural refusal invoked by BOTH workflows (schema job + updater
     pre-push/re-gate); every law it enforces — canonical order, unique
-    (name, version) pairs, dev-never-verified, ref/sha/version shapes, and the
-    name/repo-basename cross-check — is
+    (name, version) pairs, dev-never-verified, ref/sha/version shapes, the
+    name/repo-basename cross-check and the at-most-twice-per-name cap — is
     pinned to actually REJECT a one-law mutation of an otherwise-valid
     catalog, plain jq on the same command line CI pins. A silently dead arm
     ships poisoned bytes, and bot pushes never re-trigger CI, so the refusals
@@ -2634,6 +2634,17 @@ def _gate_neg_set_field(index, **overrides):
     return _gate_neg_transform(fn)
 
 
+def _gate_neg_third_row():
+    """Insert a THIRD 'phlix-plugin-alpha' release (fresh semver 2.0.0) at its
+    canonical position — 1.0.0 < 2.0.0 < dev — so shape, basename, ORDER and
+    (name, version) DEDUP arms all still pass and only the per-name cap can
+    refuse (phlix-plugins-018 / S-registry-16). A duplicated version instead
+    would be attributed to the dedup arm, not the cap."""
+    def fn(ps):
+        return [ps[0], _gate_neg_entry("phlix-plugin-alpha", "2.0.0"), ps[1], ps[2]]
+    return _gate_neg_transform(fn)
+
+
 class TestCatalogGateNegative:
     """(phlix-plugins-003 / S-registry-06) Negative suite for
     scripts/catalog-gate.jq — the canonical structural refusal invoked
@@ -2658,6 +2669,10 @@ class TestCatalogGateNegative:
     The name/repo-basename family (S-registry-07) additionally proves the
     exemption path in BOTH directions: divergence refused by default, admitted
     only through the in-gate NAME_BASENAME_OVERRIDES list.
+
+    The per-name cap family (phlix-plugins-018 / S-registry-16) proves the
+    gate REFUSES a third entry under one name at its OWN arm — from a fixture
+    crafted so every earlier arm (shape, basename, order, dedup) still passes.
     """
 
     GATE = "scripts/catalog-gate.jq"
@@ -2869,3 +2884,32 @@ class TestCatalogGateNegative:
             assert basename == entry["name"] or entry["name"] in overrides, (
                 "live catalog carries an un-declared name/repo divergence: "
                 f"{entry['name']!r} vs repo {entry['repo']!r}")
+
+    def test_gate_negative_per_name_cap_refused(self, repo_root, tmp_path):
+        """(phlix-plugins-018 / S-registry-16) The schema states 'a plugin
+        appears at most twice: one release entry plus one dev entry', but
+        until the gate grew its own cap arm the law was merely ASSERTED: a
+        THIRD row under one name with a fresh semver carries a unique
+        (name, version) pair and canonically-legal position, so every earlier
+        arm accepts it. This fixture inserts alpha@2.0.0 between alpha's
+        release and dev rows — shape, basename, ORDER and DEDUP all still
+        pass — and the cap must own the refusal: rc != 0 AND stderr names the
+        per-name law. The base catalog's alpha twice / beta once pair already
+        proves two-per-name PASSES (control test above), so the arm's
+        threshold is pinned at both boundaries."""
+        path = tmp_path / "plugins.json"
+        mutated = _gate_neg_third_row()(_gate_neg_catalog())
+        assert sum(1 for e in mutated["plugins"] if e["name"] == "phlix-plugin-alpha") == 3, \
+            "fixture lost its third row — the cap arm would go untested"
+        assert len({(e["name"], e["version"]) for e in mutated["plugins"]}) == len(mutated["plugins"]), \
+            "fixture's (name, version) pairs must stay unique, else the dedup arm (not the cap) owns the refusal"
+        path.write_text(json.dumps(mutated))
+        result = self._run_gate(repo_root, path)
+        assert result.returncode != 0, (
+            "gate ACCEPTED a third entry under one name — the per-name cap arm "
+            f"is dead: stdout={result.stdout!r} stderr={result.stderr!r}")
+        assert "more than two entries share a name" in result.stderr, (
+            "refused at the WRONG arm (expected the per-name cap law): "
+            f"stderr={result.stderr!r}")
+        assert "phlix-plugin-alpha" in result.stderr, (
+            f"cap refusal must NAME the offending entry: stderr={result.stderr!r}")

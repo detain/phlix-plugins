@@ -86,7 +86,7 @@
           "pattern": "^[0-9a-f]{64}$"
         },
         "version": {
-          "description": "The plugin's version at the pinned ref. For a release entry this is the semver read from the plugin.json at the tag commit (never the tag name's v-prefix form). The literal string \"dev\" denotes the dev-channel entry: the plugin repo's default-branch HEAD at last update — ref + artifactSha256 are that HEAD commit and its codeload tarball digest, NOT a semver release. A plugin appears at most twice: one release entry (semver) plus one dev entry (\"dev\").",
+          "description": "The plugin's version at the pinned ref. For a release entry this is the semver read from the plugin.json at the tag commit (never the tag name's v-prefix form). The literal string \"dev\" denotes the dev-channel entry: the plugin repo's default-branch HEAD at last update — ref + artifactSha256 are that HEAD commit and its codeload tarball digest, NOT a semver release. A plugin appears at most twice: one release entry (semver) plus one dev entry (\"dev\") — the cap is enforced by scripts/catalog-gate.jq, not merely asserted here (a THIRD entry under the same name fails the gate even with a fresh semver; unique (name, version) pairs alone cannot catch it).",
           "type": "string",
           "pattern": "^(?:dev|(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)(?:-(?:(?:0|[1-9]\\d*|\\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\\.(?:0|[1-9]\\d*|\\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\\+[0-9a-zA-Z-]+(?:\\.[0-9a-zA-Z-]+)*)?)$"
         },

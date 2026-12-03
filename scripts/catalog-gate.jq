@@ -22,8 +22,14 @@
 #     lawful exemption — law added by S-registry-07 (phlix-plugins-008),
 #   * entries are out of canonical order (name asc, dev last within name,
 #     version tie-break — byte-equivalent to the update-checksums PHP usort
-#     comparator AND to the jq sort the old inline gate pinned), or
-#   * a (name, version) pair is duplicated.
+#     comparator AND to the jq sort the old inline gate pinned),
+#   * a (name, version) pair is duplicated, or
+#   * MORE THAN TWO ENTRIES SHARE A NAME — the per-name cap the schema's
+#     `version` description states ('A plugin appears at most twice: one
+#     release entry (semver) plus one dev entry ("dev")'). Unique
+#     (name, version) pairs alone cannot catch it: a third row with a fresh
+#     semver carries a unique pair, so the cap needs its own refusal arm
+#     (review phlix-plugins-018; the schema text only asserted the law before).
 #
 # The ajv JSON-Schema step remains the authoritative FULL-schema check; this
 # mirror exists so the PHP-first updater can gate without pulling a Node
@@ -88,6 +94,7 @@ def repo_basename: sub("/$"; "") | capture("/(?<b>[^/]+)$").b;
   else . end
 | ($p | map([.name, .version])) as $pairs
 | ($p | sort_by([.name, (if .version == "dev" then 1 else 0 end), .version])) as $sorted
+| ([$p | group_by(.name)[] | select(length > 2) | .[0].name]) as $overcap
 | if $p != $sorted then
     "ERROR: plugins.json is not sorted canonically (name asc, dev last within name; version tie-break).\n  got:  \($pairs | tostring)\n  want: " + (($sorted | map([.name, .version])) | tostring)
     | halt_error(1)
@@ -95,6 +102,10 @@ def repo_basename: sub("/$"; "") | capture("/(?<b>[^/]+)$").b;
     "ERROR: duplicate (name, version) pair(s): "
     + ([$pairs[] | select(. as $kv | ([$pairs[] | select(. == $kv)] | length) > 1)] | unique | tostring)
     | halt_error(1)
+  elif ($overcap | length) > 0 then
+    "ERROR: more than two entries share a name — the per-name cap admits ONE release entry plus ONE dev entry: "
+    + ($overcap | join(", "))
+    | halt_error(1)
   else
-    "OK: \($pairs | length) entries — valid JSON, canonical order (name, dev-last within name, version tie-break), schema-shape mirror clean (incl. dev-never-verified), no duplicate (name, version) pairs, name matches repo basename (NAME_BASENAME_OVERRIDES consulted)."
+    "OK: \($pairs | length) entries — valid JSON, canonical order (name, dev-last within name, version tie-break), schema-shape mirror clean (incl. dev-never-verified), no duplicate (name, version) pairs, name matches repo basename (NAME_BASENAME_OVERRIDES consulted), no name exceeds the two-entry cap (one release + one dev)."
   end
