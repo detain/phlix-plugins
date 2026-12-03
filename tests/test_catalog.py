@@ -35,6 +35,14 @@ in the README and enforced by CI:
     handed to tar's exit status and mis-reported as a missing plugin.json —
     and its input guards refuse vacuous/unparseable catalogs; the executable
     mirrors are TestWorkflowContract's test_manifest_contract_step_* tests
+15. Catalog-gate negative suite: scripts/catalog-gate.jq is the canonical
+    structural refusal invoked by BOTH workflows (schema job + updater
+    pre-push/re-gate); every law it enforces — canonical order, unique
+    (name, version) pairs, dev-never-verified, ref/sha/version shapes — is
+    pinned to actually REJECT a one-law mutation of an otherwise-valid
+    catalog, plain jq on the same command line CI pins. A silently dead arm
+    ships poisoned bytes, and bot pushes never re-trigger CI, so the refusals
+    need their own coverage — see TestCatalogGateNegative
 """
 import base64
 import json
@@ -2561,3 +2569,177 @@ class TestAdmissionAllowlist:
         assert queued3["pending"].count("phlix-plugin-fresh-new") == 1, \
             f"duplicate queue entry survived (unique, not sort): {queued3}"
         assert queued3["admit"] == ["phlix-plugin-anidb"], f"admit must ride untouched: {queued3}"
+
+
+# --- helpers for the catalog-gate negative suite (phlix-plugins-003 /
+# S-registry-06). Module scope because pytest.mark.parametrize evaluates its
+# argument list DURING class-body execution, where methods bound on the class
+# below are still descriptors and not callable by name.
+
+def _gate_neg_entry(name, version, **overrides):
+    """A catalog entry that satisfies every shape arm of the gate."""
+    entry = {
+        "name": name,
+        "title": name[len("phlix-plugin-"):].capitalize() + " Plugin",
+        "type": "metadata-provider",
+        "repo": f"https://github.com/detain/{name}",
+        "ref": "a" * 40,
+        "artifactSha256": "0" * 64,
+        "version": version,
+        "minServerVersion": "1.0.0",
+    }
+    entry.update(overrides)
+    return entry
+
+
+def _gate_neg_plugins():
+    """Canonical order per the gate's own sort law: name ascending, dev last
+    within a name. Every mutation below breaks exactly ONE law from here."""
+    return [
+        _gate_neg_entry("phlix-plugin-alpha", "1.0.0"),
+        _gate_neg_entry("phlix-plugin-alpha", "dev", verified=False),
+        _gate_neg_entry("phlix-plugin-beta", "1.0.0"),
+    ]
+
+
+def _gate_neg_catalog():
+    return {
+        "schemaVersion": 2,
+        "name": "Phlix Plugin Catalog (gate negative-probe base)",
+        "plugins": _gate_neg_plugins(),
+    }
+
+
+def _gate_neg_transform(fn):
+    """Wrap an entries-list transform into a whole-catalog mutation closure."""
+    def mutate(doc):
+        plugins = [dict(e) for e in doc["plugins"]]
+        return {**doc, "plugins": fn(plugins)}
+    return mutate
+
+
+def _gate_neg_reorder(*order):
+    return _gate_neg_transform(lambda ps: [ps[i] for i in order])
+
+
+def _gate_neg_duplicate(index):
+    return _gate_neg_transform(lambda ps: ps + [dict(ps[index])])
+
+
+def _gate_neg_set_field(index, **overrides):
+    def fn(ps):
+        ps[index] = {**ps[index], **overrides}
+        return ps
+    return _gate_neg_transform(fn)
+
+
+class TestCatalogGateNegative:
+    """(phlix-plugins-003 / S-registry-06) Negative suite for
+    scripts/catalog-gate.jq — the canonical structural refusal invoked
+    IDENTICALLY by validate-catalog.yml's schema job and update-checksums.yml's
+    pre-push + in-loop re-gate (`jq -e -r -f scripts/catalog-gate.jq
+    plugins.json`).
+
+    Before this family the gate had zero negative coverage: its only test
+    (TestWorkflowContract.test_catalog_gate_script_gates_both_paths) runs it
+    once on the GREEN live catalog — a pass-leg. Bot pushes never re-trigger
+    CI, so the gate itself is the last line between a silently broken jq
+    mirror and poisoned catalog bytes reaching every consumer; nothing yet
+    proved it REFUSES anything. Each case mutates exactly ONE law of an
+    otherwise-passing synthetic catalog and asserts plain jq (the exact
+    command line both workflows pin — no npm/ajv in the loop) exits non-zero
+    AND refuses at the RIGHT arm: stderr must name the violated law, so a
+    dead arm cannot hide behind a different arm's error and a rewired check
+    order cannot mis-attribute. The control proves the live plugins.json and
+    the synthetic base both pass, so a red mutation is never a harness
+    false-accusation.
+    """
+
+    GATE = "scripts/catalog-gate.jq"
+
+    @classmethod
+    def _run_gate(cls, repo_root, catalog_path):
+        """Invoke the gate exactly as both workflows do — plain jq, no node
+        toolchain in the loop (the ajv schema leg has its own family)."""
+        jq = shutil.which("jq")
+        if jq is None:  # pragma: no cover - ubuntu runners ship jq
+            pytest.skip("jq binary unavailable in this venue")
+        return subprocess.run(
+            [jq, "-e", "-r", "-f", str(repo_root / cls.GATE), str(catalog_path)],
+            capture_output=True, text=True, timeout=60,
+        )
+
+    def test_gate_negative_control_passes_clean(self, repo_root, tmp_path):
+        """Unmutated controls in both shapes the acceptance names: the LIVE
+        plugins.json passes the gate, and so does the synthetic base every
+        mutation below starts from — proving the refusals below are the
+        mutations' doing, not a broken harness or a red baseline."""
+        live = self._run_gate(repo_root, repo_root / "plugins.json")
+        assert live.returncode == 0, \
+            f"gate reddens the live catalog CI ships green: stderr={live.stderr!r}"
+        base_path = tmp_path / "plugins.json"
+        base_path.write_text(json.dumps(_gate_neg_catalog()))
+        base = self._run_gate(repo_root, base_path)
+        assert base.returncode == 0, \
+            f"synthetic control catalog rejected: stderr={base.stderr!r}"
+        assert "OK: 3 entries" in base.stdout, base.stdout
+
+    @pytest.mark.parametrize("mutate, expect", [
+        # Canonical order (name asc, dev last within a name, version
+        # tie-break): both visible faces of the sort law — the within-name
+        # tie-break and the name column itself.
+        pytest.param(_gate_neg_reorder(1, 0, 2), "not sorted canonically",
+                     id="order-dev-before-release"),
+        pytest.param(_gate_neg_reorder(2, 0, 1), "not sorted canonically",
+                     id="order-name-swap"),
+        # Duplicate (name, version): the copy is APPENDED at beta's canonical
+        # position so the stable sort still passes the ORDER arm — the gate
+        # checks order before duplicates, and a duplicated twin that shifted
+        # places would be attributed to the wrong law. This pins the DUP arm.
+        pytest.param(_gate_neg_duplicate(2), "duplicate (name, version)",
+                     id="dup-name-version"),
+        # The updater writes every dev row verified:false by law; a verified
+        # dev row is the shape violation the gate's dev/verified arm exists to
+        # refuse.
+        pytest.param(_gate_neg_set_field(1, verified=True), "malformed entry",
+                     id="dev-row-verified-true"),
+        # artifactSha256: exactly 64 lowercase hex characters.
+        pytest.param(_gate_neg_set_field(0, artifactSha256="g" * 64),
+                     "malformed entry", id="bad-sha-non-hex"),
+        pytest.param(_gate_neg_set_field(0, artifactSha256="0" * 63),
+                     "malformed entry", id="bad-sha-too-short"),
+        pytest.param(_gate_neg_set_field(0, artifactSha256="0" * 65),
+                     "malformed entry", id="bad-sha-too-long"),
+        pytest.param(_gate_neg_set_field(0, artifactSha256="A" * 64),
+                     "malformed entry", id="bad-sha-uppercase"),
+        # ref: exactly 40 lowercase hex characters.
+        pytest.param(_gate_neg_set_field(0, ref="z" * 40),
+                     "malformed entry", id="bad-ref-non-hex"),
+        pytest.param(_gate_neg_set_field(0, ref="a" * 39),
+                     "malformed entry", id="bad-ref-too-short"),
+        pytest.param(_gate_neg_set_field(0, ref="a" * 41),
+                     "malformed entry", id="bad-ref-too-long"),
+        pytest.param(_gate_neg_set_field(0, ref="A" * 40),
+                     "malformed entry", id="bad-ref-uppercase"),
+        # version: "dev" or full semver — nothing else.
+        pytest.param(_gate_neg_set_field(0, version="Dev"),
+                     "malformed entry", id="bad-version-capital-dev"),
+        pytest.param(_gate_neg_set_field(0, version="1.0"),
+                     "malformed entry", id="bad-version-two-component"),
+        pytest.param(_gate_neg_set_field(0, version="v1.0.0"),
+                     "malformed entry", id="bad-version-v-prefixed"),
+    ])
+    def test_gate_negative_mutation_refused(self, repo_root, tmp_path, mutate, expect):
+        """Each enumerated one-law mutation is refused: rc != 0 from plain jq
+        under the CI-pinned flags AND the stderr names the violated law, so a
+        gate arm that dies silently — or reorders its checks — reddens here."""
+        path = tmp_path / "plugins.json"
+        path.write_text(json.dumps(mutate(_gate_neg_catalog())))
+        result = self._run_gate(repo_root, path)
+        assert result.returncode != 0, (
+            "gate ACCEPTED a catalog mutation it exists to refuse "
+            f"(expected stderr fragment {expect!r}); "
+            f"stdout={result.stdout!r} stderr={result.stderr!r}")
+        assert expect in result.stderr, (
+            f"refused at the WRONG arm (expected {expect!r}): "
+            f"stderr={result.stderr!r}")
