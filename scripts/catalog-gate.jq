@@ -6,6 +6,11 @@
 #     before the bot push (GITHUB_TOKEN commits do not re-trigger CI, so the
 #     push must carry its own gate — review phlix-plugins__devops M-01).
 #
+# Every refusal message on stderr carries the unified REFUSE: token — one
+# refusal vocabulary across the validation surfaces (review phlix-plugins-038
+# / S-registry-27): the gate, the updater's fail-closed arms and the workflow's
+# own refusal echoes all speak REFUSE, so an operator grep finds every hard
+# validation stop with one pattern.
 # Fails loudly (halt_error 1 → jq exit 1) when:
 #   * plugins.json is unparseable (jq itself exits non-zero on bad JSON),
 #   * .plugins is missing/not an array/EMPTY — a zero-entry loop is never a
@@ -116,9 +121,9 @@ def repo_basename: sub("/$"; "") | capture("/(?<b>[^/]+)$").b;
 
 .plugins as $p
 | if ($p | type) != "array" then
-    "ERROR: plugins.json has no .plugins array — refusing vacuous gate pass" | halt_error(1)
+    "REFUSE: plugins.json has no .plugins array — refusing vacuous gate pass" | halt_error(1)
   elif ($p | length) == 0 then
-    "ERROR: plugins array is empty — refusing vacuous gate pass" | halt_error(1)
+    "REFUSE: plugins array is empty — refusing vacuous gate pass" | halt_error(1)
   else . end
 | ($p | map(select(
     badstr("name"; NAME_RE)
@@ -139,7 +144,7 @@ def repo_basename: sub("/$"; "") | capture("/(?<b>[^/]+)$").b;
         ))
   ))) as $bad
 | if ($bad | length) > 0 then
-    "ERROR: " + (($bad | length) | tostring) + " malformed entry(ies): "
+    "REFUSE: " + (($bad | length) | tostring) + " malformed entry(ies): "
     + ([$bad[] | ((.name // "?") + "@" + (.version // "?"))] | join(", "))
     | halt_error(1)
   else . end
@@ -148,7 +153,7 @@ def repo_basename: sub("/$"; "") | capture("/(?<b>[^/]+)$").b;
     and ((.repo | repo_basename) != .name)
   )]) as $mislabel
 | if ($mislabel | length) > 0 then
-    "ERROR: name/repo-basename mismatch — entry `name` must equal its repo basename (NAME_BASENAME_OVERRIDES is the only exemption): "
+    "REFUSE: name/repo-basename mismatch — entry `name` must equal its repo basename (NAME_BASENAME_OVERRIDES is the only exemption): "
     + ([$mislabel[] | (.name + " -> " + .repo)] | join(", "))
     | halt_error(1)
   else . end
@@ -170,26 +175,26 @@ def repo_basename: sub("/$"; "") | capture("/(?<b>[^/]+)$").b;
     | ((NEAR_DUP_ALLOWLIST | map(sort) | any(. == ($pair | sort))) | not)))) as $unlistedNear
 | ([ ($p | map(.name) | unique)[] as $nm | select(RETIRED_NAMES | index($nm)) | $nm ]) as $retiredPresent
 | if $p != $sorted then
-    "ERROR: plugins.json is not sorted canonically (name asc, dev last within name; version tie-break).\n  got:  \($pairs | tostring)\n  want: " + (($sorted | map([.name, .version])) | tostring)
+    "REFUSE: plugins.json is not sorted canonically (name asc, dev last within name; version tie-break).\n  got:  \($pairs | tostring)\n  want: " + (($sorted | map([.name, .version])) | tostring)
     | halt_error(1)
   elif (($pairs | unique) | length) != ($pairs | length) then
-    "ERROR: duplicate (name, version) pair(s): "
+    "REFUSE: duplicate (name, version) pair(s): "
     + ([$pairs[] | select(. as $kv | ([$pairs[] | select(. == $kv)] | length) > 1)] | unique | tostring)
     | halt_error(1)
   elif ($overcap | length) > 0 then
-    "ERROR: more than two entries share a name — the per-name cap admits ONE release entry plus ONE dev entry: "
+    "REFUSE: more than two entries share a name — the per-name cap admits ONE release entry plus ONE dev entry: "
     + ($overcap | join(", "))
     | halt_error(1)
   elif (($twinKeys | unique) | length) != ($twinKeys | length) then
-    "ERROR: duplicate (name, channel) pair(s) — every name must resolve to at most ONE row per channel (channel explicit or implied by version): "
+    "REFUSE: duplicate (name, channel) pair(s) — every name must resolve to at most ONE row per channel (channel explicit or implied by version): "
     + ([$twinKeys[] | select(. as $tc | ([$twinKeys[] | select(. == $tc)] | length) > 1)] | unique | tostring)
     | halt_error(1)
   elif ($unlistedNear | length) > 0 then
-    "ERROR: near-duplicate name pair(s) — one name is a PREFIX of the other or the two collide after '-'/'_' hyphen-fold; every pair needs an owner-ruled NEAR_DUP_ALLOWLIST entry (mirrored in scripts/admission-allowlist.json .near_duplicate): "
+    "REFUSE: near-duplicate name pair(s) — one name is a PREFIX of the other or the two collide after '-'/'_' hyphen-fold; every pair needs an owner-ruled NEAR_DUP_ALLOWLIST entry (mirrored in scripts/admission-allowlist.json .near_duplicate): "
     + ($unlistedNear | map(join(" <-> ")) | join(", "))
     | halt_error(1)
   elif ($retiredPresent | length) > 0 then
-    "ERROR: retired name(s) present in the catalog — an owner-retired identity must not occupy plugins.json (retirement lives in scripts/admission-allowlist.json .retired; the updater prunes its rows, this arm refuses hand-re-adds; RETIRED_NAMES mirrors that list): "
+    "REFUSE: retired name(s) present in the catalog — an owner-retired identity must not occupy plugins.json (retirement lives in scripts/admission-allowlist.json .retired; the updater prunes its rows, this arm refuses hand-re-adds; RETIRED_NAMES mirrors that list): "
     + ($retiredPresent | join(", "))
     | halt_error(1)
   else

@@ -275,7 +275,7 @@ function loadAdmissionLists(): array
         }
     }
     if ($doc === null) {
-        fwrite(STDERR, 'ERROR: admission allowlist missing, unreadable, or malformed at ' . logSafe($path) . " (fail closed: the catalog merge refuses to run without the admission gate)\n");
+        fwrite(STDERR, 'REFUSE: admission allowlist missing, unreadable, or malformed at ' . logSafe($path) . " (fail closed: the catalog merge refuses to run without the admission gate)\n");
         exit(1);
     }
     return $lists;
@@ -469,7 +469,7 @@ function fetchTargetTarball(string $name, string $sha, string $dir, string $suff
     // -w output at all ($curlExit === ''), a partial transfer reports its exit
     // code (e.g. 18). Both must never reach hashing. Only the literal '0' passes.
     if ($curlExit !== '0') {
-        fwrite(STDERR, 'ERROR: tarball for ' . $name . '@' . substr($sha, 0, 12) . " curl transfer status '" . $curlExit . "' (non-zero) — refusing partial bytes\n");
+        fwrite(STDERR, 'REFUSE: tarball for ' . $name . '@' . substr($sha, 0, 12) . " curl transfer status '" . $curlExit . "' (non-zero) — refusing partial bytes\n");
         echo 'SKIP ' . $name . ": fetch reported curl exit '" . $curlExit . "' — not a complete download\n";
         @unlink($tarball);
         return null;
@@ -482,7 +482,7 @@ function fetchTargetTarball(string $name, string $sha, string $dir, string $suff
         // The artifact left detain ownership (repo transferred/renamed and the
         // redirect chain followed) — refuse to hash or pin it. Names the WHY on
         // stderr; the caller's SKIP line names the fetch failure.
-        fwrite(STDERR, 'ERROR: tarball for ' . $name . '@' . substr($sha, 0, 12) . " redirected outside detain ownership (effective URL: '" . logSafe($effective) . "') — refusing\n");
+        fwrite(STDERR, 'REFUSE: tarball for ' . $name . '@' . substr($sha, 0, 12) . " redirected outside detain ownership (effective URL: '" . logSafe($effective) . "') — refusing\n");
         echo 'TRUST ' . $name . ": fetch left detain ownership — refusing artifact\n";
         @unlink($tarball);
         return null;
@@ -501,7 +501,7 @@ function fetchTargetTarball(string $name, string $sha, string $dir, string $suff
     // this too (tar -xzf ignores its own exit status here).
     $gzStatus = trim((string) shell_exec('gzip -t ' . $tarball . ' 2>/dev/null; echo $?'));
     if ($gzStatus !== '0') {
-        fwrite(STDERR, 'ERROR: tarball for ' . $name . '@' . substr($sha, 0, 12) . " failed gzip stream-integrity test (gzip -t exit '" . $gzStatus . "') — refusing partial/corrupt bytes\n");
+        fwrite(STDERR, 'REFUSE: tarball for ' . $name . '@' . substr($sha, 0, 12) . " failed gzip stream-integrity test (gzip -t exit '" . $gzStatus . "') — refusing partial/corrupt bytes\n");
         echo 'SKIP ' . $name . ": tarball failed gzip -t integrity check\n";
         @unlink($tarball);
         return null;
@@ -1234,11 +1234,11 @@ if (phaseBOnly()) {
 try {
     $plugins = json_decode((string) file_get_contents(stateDir() . '/plugins.json'), true, 512, JSON_THROW_ON_ERROR);
 } catch (JsonException $e) {
-    fwrite(STDERR, 'ERROR: plugins.json is not valid JSON: ' . $e->getMessage() . "\n");
+    fwrite(STDERR, 'REFUSE: plugins.json is not valid JSON: ' . $e->getMessage() . "\n");
     exit(1);
 }
 if (!is_array($plugins) || !isset($plugins['plugins']) || !is_array($plugins['plugins'])) {
-    fwrite(STDERR, "ERROR: plugins.json has no 'plugins' array\n");
+    fwrite(STDERR, "REFUSE: plugins.json has no 'plugins' array\n");
     exit(1);
 }
 

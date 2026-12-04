@@ -58,7 +58,7 @@ jobs:
         # looks legitimate. Abort loudly with the correct fork instruction instead.
         run: |
           if [ "${GITHUB_REPOSITORY_OWNER}" != "detain" ]; then
-            echo "ERROR: update-checksums only makes sense on detain/phlix-plugins." >&2
+            echo "REFUSE: update-checksums only makes sense on detain/phlix-plugins." >&2
             echo "       On forks, delete or disable .github/workflows/update-checksums.yml" >&2
             echo "       (and relax the repo-pattern in plugins.schema.json for your org)." >&2
             exit 1
@@ -83,7 +83,7 @@ jobs:
           gh api repos/detain/phlix-plugins/contents/plugins.json --jq '.content' \
             | base64 -d > /tmp/plugins.json
           php -r 'json_decode(file_get_contents("/tmp/plugins.json"), true, 512, JSON_THROW_ON_ERROR); echo "plugins.json is valid JSON" . PHP_EOL;' \
-            || { echo "ERROR: plugins.json is not valid JSON"; cat /tmp/plugins.json; exit 1; }
+            || { echo "REFUSE: plugins.json is not valid JSON"; cat /tmp/plugins.json; exit 1; }
 
       - name: Compute updated checksums
         id: compute
@@ -243,7 +243,7 @@ jobs:
             if git pull --rebase --autostash; then
               if ! jq -e -r -f scripts/catalog-gate.jq plugins.json; then
                 echo >&2  # jq halt_error prints no trailing newline — keep the verdict on its own line
-                echo "ERROR: rebased catalog fails scripts/catalog-gate.jq (attempt $i) — NOT pushing; next cron re-sweeps fresh (CAT-1)" >&2
+                echo "REFUSE: rebased catalog fails scripts/catalog-gate.jq (attempt $i) — NOT pushing; next cron re-sweeps fresh (CAT-1)" >&2
                 git reset --hard '@{upstream}' || echo "WARN: could not reset to upstream after re-gate red (ephemeral runner; nothing was pushed)" >&2
                 exit 1
               fi

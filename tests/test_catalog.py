@@ -77,11 +77,12 @@ HASHING_STATEMENT = "$computed = trim((string) shell_exec('sha256sum "
 class TestCatalogSchema:
     """Tests for JSON Schema conformance."""
 
-    def test_plugins_json_is_valid_json(self, repo_root):
-        """plugins.json must be parseable as valid JSON."""
-        with open(repo_root / "plugins.json") as f:
-            # This will raise json.JSONDecodeError if invalid
-            json.load(f)
+    def test_plugins_json_is_valid_json(self, plugins_json):
+        """plugins.json must be parseable as valid JSON — the conftest
+        plugins_json fixture performs the load, so a JSONDecodeError fails
+        the fixture resolution itself for every catalog consumer. Pin that
+        the parse produced the catalog object."""
+        assert isinstance(plugins_json, dict)
 
     def test_schema_version_is_2(self, catalog):
         """schemaVersion must be exactly 2."""
@@ -103,19 +104,25 @@ class TestCatalogSchema:
         assert len(plugins) > 0
 
     def test_no_additional_properties_at_top_level(self, catalog, schema_json):
-        """Top-level must not have unexpected properties."""
-        # Define the allowed properties based on schema
-        allowed = {"schemaVersion", "name", "description", "homepage", "plugins"}
+        """Top-level must not have unexpected properties — the allowed set is
+        DERIVED from the committed schema (phlix-plugins-029: the old hand-
+        copied five-key literal was a second copy of schema data and could
+        only ever drift). Fail loud if the schema ever stops closing the top
+        level, because then this test's law no longer exists."""
+        assert schema_json["additionalProperties"] is False, (
+            "schema no longer closes top-level properties — the extra-property law is gone"
+        )
+        allowed = set(schema_json["properties"])
         actual = set(catalog.keys())
         extra = actual - allowed
         assert not extra, f"Unexpected properties: {extra}"
 
-    def test_plugins_json_validates_against_schema(self, repo_root, schema_json):
-        """plugins.json must validate against plugins.schema.json."""
-        with open(repo_root / "plugins.json") as f:
-            data = json.load(f)
+    def test_plugins_json_validates_against_schema(self, plugins_json, schema_json):
+        """plugins.json must validate against plugins.schema.json. Both sides
+        come from the conftest fixtures (phlix-plugins-025: the old body
+        re-read plugins.json inline instead of reusing plugins_json)."""
         # jsonschema.validate returns None on success, raises on failure
-        jsonschema.validate(data, schema_json)
+        jsonschema.validate(plugins_json, schema_json)
 
 
 class TestSortOrder:
@@ -144,13 +151,13 @@ class TestSortOrder:
 class TestPluginName:
     """Tests for plugin name format."""
 
-    PLUGIN_NAME_PATTERN = re.compile(r"^phlix-plugin-[a-z0-9][a-z0-9-]*$")
-
-    def test_all_plugin_names_match_pattern(self, plugins):
-        """All plugin names must match the required pattern."""
+    def test_all_plugin_names_match_pattern(self, plugins, plugin_patterns):
+        """All plugin names must match the pattern the SCHEMA states (the old
+        hand-copied regex was a second grammar and could only drift; phlix-
+        plugins-029)."""
         for plugin in plugins:
             name = plugin["name"]
-            assert self.PLUGIN_NAME_PATTERN.match(name), f"Invalid name format: {name}"
+            assert plugin_patterns["name"].match(name), f"Invalid name format: {name}"
 
     def test_plugin_names_may_repeat_only_as_dev_channel(self, plugins):
         """A plugin name may appear more than once ONLY for the dev-channel entry
@@ -163,59 +170,57 @@ class TestPluginName:
 class TestPluginRepo:
     """Tests for plugin repo URL format."""
 
-    REPO_PATTERN = re.compile(r"^https://github\.com/detain/phlix-plugin-[a-z0-9][a-z0-9-]*/?$")
-
-    def test_all_plugin_repos_match_pattern(self, plugins):
-        """All plugin repo URLs must match the required GitHub pattern."""
+    def test_all_plugin_repos_match_pattern(self, plugins, plugin_patterns):
+        """All plugin repo URLs must match the GitHub pattern the SCHEMA
+        states (derived, not hand-copied — phlix-plugins-029)."""
         for plugin in plugins:
             repo = plugin["repo"]
-            assert self.REPO_PATTERN.match(repo), f"Invalid repo URL: {repo}"
+            assert plugin_patterns["repo"].match(repo), f"Invalid repo URL: {repo}"
 
 
 class TestPluginRef:
     """Tests for plugin ref (commit SHA) format."""
 
-    REF_PATTERN = re.compile(r"^[0-9a-f]{40}$")
-
-    def test_all_refs_match_pattern(self, plugins):
-        """All refs must be 40-character lowercase hex strings (git commit SHA)."""
+    def test_all_refs_match_pattern(self, plugins, plugin_patterns):
+        """All refs must match the ref pattern the SCHEMA states (40-hex;
+        derived, not hand-copied — phlix-plugins-029)."""
         for plugin in plugins:
             ref = plugin["ref"]
-            assert self.REF_PATTERN.match(ref), f"Invalid ref format: {ref}"
+            assert plugin_patterns["ref"].match(ref), f"Invalid ref format: {ref}"
 
 
 class TestArtifactSha256:
     """Tests for artifact SHA256 format."""
 
-    SHA256_PATTERN = re.compile(r"^[0-9a-f]{64}$")
-
-    def test_all_artifact_shas_match_pattern(self, plugins):
-        """All artifactSha256 must be 64-character lowercase hex strings."""
+    def test_all_artifact_shas_match_pattern(self, plugins, plugin_patterns):
+        """All artifactSha256 must match the digest pattern the SCHEMA states
+        (64-hex; derived, not hand-copied — phlix-plugins-029)."""
         for plugin in plugins:
             sha = plugin["artifactSha256"]
-            assert self.SHA256_PATTERN.match(sha), f"Invalid artifactSha256 format: {sha}"
+            assert plugin_patterns["artifactSha256"].match(sha), f"Invalid artifactSha256 format: {sha}"
 
 
 class TestPluginVersion:
     """Tests for plugin version format: semver for release entries, literal "dev"
-    for dev-channel entries."""
+    for dev-channel entries. The semver grammar is the SCHEMA's — since
+    S-registry-08 the strict pattern lives once, at
+    $defs.plugin.properties.minServerVersion.pattern, and the `version` pattern
+    is its dev-alternation splice (byte-equality pinned by the semver_parity
+    family). No hand-copied grammar lives here anymore (phlix-plugins-029)."""
 
-    SEMVER_PATTERN = re.compile(
-        r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-(?:(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\+[0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*)?$"
-    )
-
-    def test_all_versions_are_dev_or_semver(self, plugins):
-        """All versions must be either the literal "dev" or a valid semantic version."""
+    def test_all_versions_are_dev_or_semver(self, plugins, plugin_patterns):
+        """All versions must be either the literal "dev" or a valid semantic
+        version, judged by the schema-sourced strict grammar."""
         for plugin in plugins:
             version = plugin["version"]
-            assert version == "dev" or self.SEMVER_PATTERN.match(version), f"Invalid version: {version}"
+            assert version == "dev" or plugin_patterns["minServerVersion"].match(version), f"Invalid version: {version}"
 
-    def test_release_entries_have_semver(self, plugins):
+    def test_release_entries_have_semver(self, plugins, plugin_patterns):
         """Every non-dev entry must carry a semver version (the tag-commit manifest
         version or the cleaned tag name fallback — never "dev")."""
         for plugin in plugins:
             if plugin["version"] != "dev":
-                assert self.SEMVER_PATTERN.match(plugin["version"]), f"Release entry not semver: {plugin['name']}@{plugin['version']}"
+                assert plugin_patterns["minServerVersion"].match(plugin["version"]), f"Release entry not semver: {plugin['name']}@{plugin['version']}"
 
     def test_dev_entries_are_never_verified(self, plugins):
         """Dev-channel entries are always verified=false: the flag is the catalog
@@ -250,36 +255,36 @@ class TestPluginType:
 
 
 class TestServerVersion:
-    """Tests for server version fields."""
+    """Tests for server version fields. Each pattern is the SCHEMA's own
+    (phlix-plugins-029: the old hand-copied semver literal here was the
+    duplicate-grammar defect S-registry-08 closed in the shipped readers)."""
 
-    VERSION_PATTERN = re.compile(
-        r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-(?:(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\+[0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*)?$"
-    )
-
-    def test_min_server_version_is_valid_semver_if_present(self, plugins):
-        """minServerVersion, if present, must be valid semver."""
+    def test_min_server_version_is_valid_semver_if_present(self, plugins, plugin_patterns):
+        """minServerVersion, if present, must satisfy the schema pattern stated
+        for it."""
         for plugin in plugins:
             if "minServerVersion" in plugin:
                 version = plugin["minServerVersion"]
-                assert self.VERSION_PATTERN.match(version), f"Invalid minServerVersion: {version}"
+                assert plugin_patterns["minServerVersion"].match(version), f"Invalid minServerVersion: {version}"
 
-    def test_max_server_version_is_valid_semver_if_present(self, plugins):
-        """maxServerVersion, if present, must be valid semver."""
+    def test_max_server_version_is_valid_semver_if_present(self, plugins, plugin_patterns):
+        """maxServerVersion, if present, must satisfy the schema pattern stated
+        for it."""
         for plugin in plugins:
             if "maxServerVersion" in plugin:
                 version = plugin["maxServerVersion"]
-                assert self.VERSION_PATTERN.match(version), f"Invalid maxServerVersion: {version}"
+                assert plugin_patterns["maxServerVersion"].match(version), f"Invalid maxServerVersion: {version}"
 
 
 class TestRequiredFields:
     """Tests for required fields on each plugin."""
 
-    REQUIRED_FIELDS = {"name", "title", "type", "repo", "ref", "artifactSha256", "version", "minServerVersion"}
-
-    def test_all_required_fields_present(self, plugins):
-        """Every plugin must have all required fields."""
+    def test_all_required_fields_present(self, plugins, plugin_required_names):
+        """Every plugin must have all the fields the SCHEMA requires (the list
+        is derived at runtime; a silent schema change is the semver_parity
+        family's drift alarm, not a stale local set — phlix-plugins-029)."""
         for plugin in plugins:
-            for field in self.REQUIRED_FIELDS:
+            for field in plugin_required_names:
                 assert field in plugin, f"Plugin missing required field '{field}': {plugin.get('name', 'unknown')}"
 
 
@@ -335,7 +340,7 @@ class TestOptionalFields:
 class TestLockstepRefSha:
     """Tests for the ref + artifactSha256 lockstep rule."""
 
-    def test_ref_and_sha256_are_jointly_required_by_the_schema(self, schema_json):
+    def test_ref_and_sha256_are_jointly_required_by_the_schema(self, plugin_required_names):
         """(phlix-plugins-024) The retired data loop checked that ref and
         artifactSha256 are present-or-absent together over the LIVE catalog —
         vacuous: the schema requires both unconditionally, so no entry the
@@ -344,20 +349,24 @@ class TestLockstepRefSha:
         absences this law exists to refuse carry real teeth as schema-driven
         rows in the TestEdgeCases table (ref-missing-artifact-present /
         artifact-missing-ref-present), judged by the committed schema itself."""
-        required = schema_json["$defs"]["plugin"]["required"]
-        assert "ref" in required, "schema no longer requires ref — lockstep law lost"
-        assert "artifactSha256" in required, (
+        assert "ref" in plugin_required_names, "schema no longer requires ref — lockstep law lost"
+        assert "artifactSha256" in plugin_required_names, (
             "schema no longer requires artifactSha256 — lockstep law lost"
         )
 
-    def test_no_additional_properties_on_plugins(self, plugins, schema_json):
-        """Plugins must not have unexpected properties beyond the schema."""
-        # Get allowed properties from schema
-        allowed_properties = set(schema_json["$defs"]["plugin"]["properties"].keys())
+    def test_no_additional_properties_on_plugins(self, plugins, plugin_property_names, plugin_additional_properties):
+        """Plugins must not have unexpected properties beyond the schema. The
+        allowed set and the closedness law are BOTH derived from the committed
+        schema (phlix-plugins-029); if the schema ever stops closing entries,
+        this test's premise is gone and it fails loud rather than quietly
+        accepting anything."""
+        assert plugin_additional_properties is False, (
+            "schema no longer closes plugin entries — the extra-property law is gone"
+        )
 
         for plugin in plugins:
             actual = set(plugin.keys())
-            extra = actual - allowed_properties
+            extra = actual - plugin_property_names
             assert not extra, f"Plugin {plugin.get('name', 'unknown')} has unexpected properties: {extra}"
 
 
@@ -699,11 +708,14 @@ class TestSchemaValidation:
 
 
 class TestPatternValidation:
-    """Tests for regex pattern validation."""
+    """Grammar-semantics tables for the schema-stated patterns. The tables
+    exercise ACCEPT/REJECT behavior; the grammar itself is derived from the
+    committed schema at runtime — these bodies carry NO local copy of any
+    regex (phlix-plugins-029; the strict-semver semantics this replaced are
+    independently re-pinned by test_semver_parity_grammar_semantics)."""
 
-    def test_valid_plugin_name_patterns(self):
-        """Valid plugin names should match the pattern."""
-        PLUGIN_NAME_PATTERN = re.compile(r"^phlix-plugin-[a-z0-9][a-z0-9-]*$")
+    def test_valid_plugin_name_patterns(self, plugin_patterns):
+        """Valid plugin names should match the schema's name pattern."""
         valid_names = [
             "phlix-plugin-a",
             "phlix-plugin-ab",
@@ -715,11 +727,10 @@ class TestPatternValidation:
             "phlix-plugin-abc-def",
         ]
         for name in valid_names:
-            assert PLUGIN_NAME_PATTERN.match(name), f"Expected {name} to be valid"
+            assert plugin_patterns["name"].match(name), f"Expected {name} to be valid"
 
-    def test_invalid_plugin_name_patterns(self):
-        """Invalid plugin names should not match the pattern."""
-        PLUGIN_NAME_PATTERN = re.compile(r"^phlix-plugin-[a-z0-9][a-z0-9-]*$")
+    def test_invalid_plugin_name_patterns(self, plugin_patterns):
+        """Invalid plugin names should not match the schema's name pattern."""
         invalid_names = [
             "phlix-plugin-",  # empty after hyphen
             "Phlix-plugin-a",  # uppercase P
@@ -730,13 +741,11 @@ class TestPatternValidation:
             "phlix--plugin-a",  # double hyphen
         ]
         for name in invalid_names:
-            assert not PLUGIN_NAME_PATTERN.match(name), f"Expected {name} to be invalid"
+            assert not plugin_patterns["name"].match(name), f"Expected {name} to be invalid"
 
-    def test_valid_semver_patterns(self):
-        """Valid semver versions should match the pattern."""
-        SEMVER_PATTERN = re.compile(
-            r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-(?:(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\+[0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*)?$"
-        )
+    def test_valid_semver_patterns(self, plugin_patterns):
+        """Valid semver versions should match the schema's strict semver
+        pattern (minServerVersion — the single authority since S-registry-08)."""
         valid_versions = [
             "0.0.0",
             "1.0.0",
@@ -748,13 +757,11 @@ class TestPatternValidation:
             "1.0.0-alpha+build",
         ]
         for version in valid_versions:
-            assert SEMVER_PATTERN.match(version), f"Expected {version} to be valid"
+            assert plugin_patterns["minServerVersion"].match(version), f"Expected {version} to be valid"
 
-    def test_invalid_semver_patterns(self):
-        """Invalid semver versions should not match the pattern."""
-        SEMVER_PATTERN = re.compile(
-            r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-(?:(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\+[0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*)?$"
-        )
+    def test_invalid_semver_patterns(self, plugin_patterns):
+        """Invalid semver versions should not match the schema's strict semver
+        pattern."""
         invalid_versions = [
             "1.0",  # missing patch
             "1",  # missing minor and patch
@@ -764,11 +771,10 @@ class TestPatternValidation:
             "1.0.01",  # leading zero
         ]
         for version in invalid_versions:
-            assert not SEMVER_PATTERN.match(version), f"Expected {version} to be invalid"
+            assert not plugin_patterns["minServerVersion"].match(version), f"Expected {version} to be invalid"
 
-    def test_valid_ref_patterns(self):
-        """Valid git commit SHAs should match the pattern."""
-        REF_PATTERN = re.compile(r"^[0-9a-f]{40}$")
+    def test_valid_ref_patterns(self, plugin_patterns):
+        """Valid git commit SHAs should match the schema's ref pattern."""
         valid_refs = [
             "0" * 40,
             "a" * 40,
@@ -777,11 +783,10 @@ class TestPatternValidation:
             "4b80320afcaf876767717d027b5200f69f2ab5b8",
         ]
         for ref in valid_refs:
-            assert REF_PATTERN.match(ref), f"Expected {ref} to be valid"
+            assert plugin_patterns["ref"].match(ref), f"Expected {ref} to be valid"
 
-    def test_invalid_ref_patterns(self):
-        """Invalid git commit SHAs should not match the pattern."""
-        REF_PATTERN = re.compile(r"^[0-9a-f]{40}$")
+    def test_invalid_ref_patterns(self, plugin_patterns):
+        """Invalid git commit SHAs should not match the schema's ref pattern."""
         invalid_refs = [
             "0" * 39,  # too short
             "0" * 41,  # too long
@@ -790,11 +795,10 @@ class TestPatternValidation:
             "ABCDEF0123456789ABCDEF0123456789ABCDEF01",  # uppercase
         ]
         for ref in invalid_refs:
-            assert not REF_PATTERN.match(ref), f"Expected {ref} to be invalid"
+            assert not plugin_patterns["ref"].match(ref), f"Expected {ref} to be invalid"
 
-    def test_valid_artifact_sha256_patterns(self):
-        """Valid SHA256 hashes should match the pattern."""
-        SHA256_PATTERN = re.compile(r"^[0-9a-f]{64}$")
+    def test_valid_artifact_sha256_patterns(self, plugin_patterns):
+        """Valid SHA256 hashes should match the schema's digest pattern."""
         valid_hashes = [
             "0" * 64,
             "a" * 64,
@@ -803,11 +807,10 @@ class TestPatternValidation:
             "a9854f188ac0a4b8dc629ecc25411a142b3b155058b9a67ba78a60d77be2dd66",
         ]
         for sha in valid_hashes:
-            assert SHA256_PATTERN.match(sha), f"Expected {sha} to be valid"
+            assert plugin_patterns["artifactSha256"].match(sha), f"Expected {sha} to be valid"
 
-    def test_invalid_artifact_sha256_patterns(self):
-        """Invalid SHA256 hashes should not match the pattern."""
-        SHA256_PATTERN = re.compile(r"^[0-9a-f]{64}$")
+    def test_invalid_artifact_sha256_patterns(self, plugin_patterns):
+        """Invalid SHA256 hashes should not match the schema's digest pattern."""
         invalid_hashes = [
             "0" * 63,  # too short
             "0" * 65,  # too long
@@ -816,7 +819,7 @@ class TestPatternValidation:
             "ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789AB",  # uppercase
         ]
         for sha in invalid_hashes:
-            assert not SHA256_PATTERN.match(sha), f"Expected {sha} to be invalid"
+            assert not plugin_patterns["artifactSha256"].match(sha), f"Expected {sha} to be invalid"
 
 
 class TestCatalogOperations:
@@ -1538,13 +1541,22 @@ class TestWorkflowContract:
         )
         assert r.returncode == 0, f"catalog gate reddens the live catalog: {r.stderr}"
 
-    def test_no_coverage_annotate_junk_is_tracked(self, repo_root):
+    def test_no_coverage_annotate_junk_is_tracked(self, repo_root, tmp_path):
         """(M-PHLIX-PLUGINS-04) `coverage --cov-report=annotate` drops
         '<file>,cover' siblings; two were committed once and stayed tracked.
-        They must not come back: untracked AND gitignored."""
-        import subprocess as sp
-        out = sp.run(["git", "ls-files"], cwd=repo_root, capture_output=True, text=True).stdout
-        junk = [line for line in out.splitlines() if line.endswith(",cover")]
+        They must not come back: untracked AND gitignored. (phlix-plugins-028:
+        this used to be a bare `sp.run` — no timeout, full ambient env; now it
+        matches the sibling subprocess idiom: bounded, sanitized env.)"""
+        git = shutil.which("git")
+        if git is None:  # pragma: no cover - CI runners ship git
+            pytest.skip("git unavailable in this venue")
+        git_dir = str(git).rsplit("/", 1)[0]
+        r = subprocess.run(
+            [git, "ls-files"], cwd=repo_root,
+            env={"PATH": f"{git_dir}:/usr/bin:/bin", "HOME": str(tmp_path)},
+            capture_output=True, text=True, timeout=60,
+        )
+        junk = [line for line in r.stdout.splitlines() if line.endswith(",cover")]
         assert not junk, f"coverage-annotate artifacts tracked again: {junk}"
         ignore = (repo_root / ".gitignore").read_text()
         assert "*.cover" in ignore, ".gitignore no longer excludes annotate output"
@@ -1717,10 +1729,8 @@ class TestWorkflowContract:
         updater's computeSyncedTags defensive filter must state the SAME pattern
         and the SAME count bound — drift would let the updater write a catalog
         its own gate rejects."""
-        import json as _json
-        schema = _json.loads((repo_root / "plugins.schema.json").read_text())
-        assert schema["properties"]["plugins"]["items"] == {"$ref": "#/$defs/plugin"}
-        tags = schema["$defs"]["plugin"]["properties"]["tags"]
+        assert schema_json["properties"]["plugins"]["items"] == {"$ref": "#/$defs/plugin"}
+        tags = schema_json["$defs"]["plugin"]["properties"]["tags"]
         gate = (repo_root / "scripts" / "catalog-gate.jq").read_text()
         php_re = "^[a-z0-9](?:[a-z0-9._-]{0,48}[a-z0-9])?$"
         assert tags["items"]["pattern"] == php_re
@@ -1732,15 +1742,13 @@ class TestWorkflowContract:
         assert "const CATALOG_TAG_MAX = 20;" in updater_php
         assert "preg_match(CATALOG_TAG_RE, $topic)" in updater_php and "preg_match(CATALOG_TAG_RE, $tag)" in updater_php
         assert "array_slice($list, 0, CATALOG_TAG_MAX)" in updater_php
-    def test_semver_parity_three_readers_see_same_pattern(self, repo_root):
+    def test_semver_parity_three_readers_see_same_pattern(self, repo_root, schema_json):
         """ (S-registry-08 / phlix-plugins-009) One semver grammar, one
         authority: plugins.schema.json is the SSOT and BOTH mirrors state it
         byte-equal - the jq gate def and the updater constant (resolved at
         runtime via --print-semver-re). This pins the historical drift the
         finding named: schema strict, mirrors carrying loose copies."""
-        import json as _json
-        schema = _json.loads((repo_root / "plugins.schema.json").read_text())
-        props = schema["$defs"]["plugin"]["properties"]
+        props = schema_json["$defs"]["plugin"]["properties"]
         strict = props["minServerVersion"]["pattern"]
         assert strict == props["maxServerVersion"]["pattern"], "schema core drift"
         assert props["version"]["pattern"] == "^(?:dev|" + strict[1:-1] + ")$", "schema version drift"
@@ -1748,7 +1756,7 @@ class TestWorkflowContract:
         semver_lines = [ln for ln in gate.splitlines() if ln.startswith("def SEMVER: ")]
         assert len(semver_lines) == 1
         quoted = semver_lines[0][len("def SEMVER: "):].rstrip(";")
-        assert _json.loads(quoted) == strict, "catalog-gate.jq drifted from the schema"
+        assert json.loads(quoted) == strict, "catalog-gate.jq drifted from the schema"
         splice = 'def VERSION: "^(?:dev|" + (SEMVER[1:-1]) + ")$";'
         assert splice in gate, "VERSION def must stay the SEMVER splice, not a third copy"
         php = shutil.which("php")
@@ -1761,14 +1769,13 @@ class TestWorkflowContract:
         assert r.returncode == 0, r.stderr
         assert r.stdout.strip() == "~" + strict + "~", "updater SEMVER_RE drifted from the schema"
 
-    def test_semver_parity_grammar_semantics(self, repo_root):
+    def test_semver_parity_grammar_semantics(self, plugin_patterns):
         """ (S-registry-08) The bound grammar enforces the strict behavior:
         leading-zero numeric identifiers are rejected; zero itself and alnum-
-        led identifiers stay accepted."""
-        import json as _json
-        import re
-        schema = _json.loads((repo_root / "plugins.schema.json").read_text())
-        pat = re.compile(schema["$defs"]["plugin"]["properties"]["minServerVersion"]["pattern"])
+        led identifiers stay accepted. The grammar is derived from the
+        committed schema via the conftest helper (phlix-plugins-025: this body
+        used to re-read and re-parse plugins.schema.json inline)."""
+        pat = plugin_patterns["minServerVersion"]
         for ok in ("1.0.0", "0.0.0", "10.20.30", "1.0.0-1", "1.0.0-0", "1.0.0-0a",
                    "1.0.0-alpha.1+build.5", "1.0.0-x.7.z.92"):
             assert pat.fullmatch(ok), "strict grammar wrongly rejects " + ok
@@ -1824,11 +1831,9 @@ class TestWorkflowContract:
         r = TestCatalogGateNegative._run_gate(repo_root, path)
         assert r.returncode == 0, r.stderr
 
-    def test_schema_requires_min_server_version_everywhere(self, repo_root, schema_json, gate):
+    def test_schema_requires_min_server_version_everywhere(self, repo_root, plugin_required_names, gate):
         """(M-PHLIX-PLUGINS-13) required list + gate mirror + README admission agree."""
-        import json as _json
-        schema = _json.loads((repo_root / "plugins.schema.json").read_text())
-        assert "minServerVersion" in schema["$defs"]["plugin"]["required"]
+        assert "minServerVersion" in plugin_required_names
         assert 'badstr("minServerVersion"; SEMVER)' in gate
         readme = (repo_root / "README.md").read_text()
         row = [line for line in readme.splitlines() if line.startswith("| `minServerVersion`")][0]
@@ -4129,3 +4134,141 @@ class TestUpdaterSimFixtures:
         )
         assert r.returncode == 2, r.stdout + r.stderr
         assert "FATAL(sim)" in r.stderr
+
+
+class TestRefusalVocabulary:
+    """S-registry-27 / phlix-plugins-038: one refusal vocabulary across the
+    validation surfaces.
+
+    Every HARD VALIDATION stop in the gate family — scripts/catalog-gate.jq,
+    the updater's fail-closed arms in scripts/update-checksums.php, and the
+    workflow's own refusal echoes in .github/workflows/update-checksums.yml —
+    speaks the unified `REFUSE:` token. Operational exits (a state-file write
+    that failed, a push that was rejected, a missing php binary) keep `ERROR:`:
+    they report plumbing health, not a validation verdict. The law is pinned
+    structurally (one token per halt site, no synonym on any emitted failure
+    path) and with an executable teeth case, so a future arm cannot mint a
+    second vocabulary ('rejects'-style) without reddening this family. The
+    S-06/07/10/15/16/17 negative suites attribute refusals by the LAW NAME
+    each message carries after the token — those substrings survive verbatim.
+    """
+
+    GATE = "scripts/catalog-gate.jq"
+
+    @pytest.fixture
+    def gate(self, repo_root):
+        return (repo_root / self.GATE).read_text()
+
+    @pytest.fixture
+    def updater_php(self, repo_root):
+        return (repo_root / "scripts" / "update-checksums.php").read_text()
+
+    @pytest.fixture
+    def update_wf(self, repo_root):
+        return (repo_root / ".github" / "workflows" / "update-checksums.yml").read_text()
+
+    def test_gate_every_halt_arm_speaks_refuse(self, gate):
+        """Structural: exactly one REFUSE-typed message literal per
+        halt_error(1) site, and zero ERROR-typed leftovers — a new arm cannot
+        emit a verdict without the token."""
+        assert gate.count('"REFUSE: ') == gate.count("halt_error(1)") >= 10
+        assert '"ERROR:' not in gate
+
+    def test_gate_negative_law_names_survive_the_token(self, gate):
+        """The per-arm attribution substrings the negative suites split on are
+        law names AFTER the token, not part of it; each must still be present
+        so every refusal keeps convicting at its OWN arm."""
+        for name in (
+            "plugins.json has no .plugins array",
+            "plugins array is empty",
+            "malformed entry(ies)",
+            "name/repo-basename mismatch",
+            "not sorted canonically",
+            "duplicate (name, version) pair(s)",
+            "more than two entries share a name",
+            "duplicate (name, channel) pair(s)",
+            "near-duplicate name pair(s)",
+            "retired name(s) present in the catalog",
+        ):
+            assert name in gate, f"gate law name vanished: {name!r}"
+
+    def test_updater_validation_surfaces_speak_refuse(self, updater_php):
+        """Every fail-closed VALIDATION/TRUST arm carries the token (admission
+        allowlist, catalog parse/shape, and the three tarball trust refusals);
+        the operational exits keep ERROR — the documented split."""
+        for frag in (
+            "REFUSE: admission allowlist missing",
+            "REFUSE: plugins.json is not valid JSON",
+            "REFUSE: plugins.json has no 'plugins' array",
+        ):
+            assert frag in updater_php, f"updater refusal surface lost token: {frag!r}"
+        assert updater_php.count("REFUSE: tarball for") == 3, (
+            "curl partial-bytes / redirect-ownership / gzip-integrity trust "
+            "refusals must all speak REFUSE")
+        for operational in (
+            "ERROR: could not write state file",
+            "ERROR: discovery returned no repos",
+            "ERROR: all discovered repos were skipped or failed",
+            "ERROR: could not write the admission queue",
+            "ERROR: could not encode catalog JSON",
+            "ERROR: could not write catalog to",
+        ):
+            assert operational in updater_php, operational
+
+    def test_no_rejection_synonym_on_emitted_failure_paths(self, gate, updater_php, update_wf):
+        """'rejects'-style synonyms may live in prose comments but NEVER on a
+        line that emits a failure verdict — the acceptance law that keeps this
+        one vocabulary instead of two."""
+        emitted = [ln for ln in gate.splitlines() if "halt_error" in ln]
+        for text in (updater_php, update_wf):
+            emitted += [ln for ln in text.splitlines()
+                        if "fwrite(STDERR" in ln or ("echo" in ln and ">&2" in ln)]
+        assert emitted, "emission-site census is empty — the harness rotted"
+        for line in emitted:
+            assert "reject" not in line.lower(), (
+                f"second refusal synonym on a failure path: {line!r}")
+
+    def test_workflow_refusal_echoes_speak_refuse(self, update_wf):
+        """The three hard stops the workflow itself prints (fork guard, the
+        checkout JSON check, the in-loop re-gate refusal before the push) all
+        carry the token; the two operational exits keep ERROR."""
+        for frag in (
+            "REFUSE: update-checksums only makes sense",
+            "REFUSE: plugins.json is not valid JSON",
+            "REFUSE: rebased catalog fails scripts/catalog-gate.jq",
+        ):
+            assert frag in update_wf, frag
+        assert "ERROR: php CLI not available" in update_wf
+        assert "ERROR: could not push catalog update" in update_wf
+
+    def test_acceptance_grep_finds_the_token_on_two_plus_surfaces(self, repo_root):
+        """The acceptance command itself: `grep -rl REFUSE scripts/
+        .github/workflows/` must name at least two files."""
+        hits = []
+        for sub in ("scripts", ".github/workflows"):
+            for path in sorted((repo_root / sub).rglob("*")):
+                if not path.is_file():
+                    continue
+                try:
+                    if "REFUSE" in path.read_text():
+                        hits.append(str(path.relative_to(repo_root)))
+                except (UnicodeDecodeError, OSError):
+                    pass
+        assert len(hits) >= 2, hits
+
+    def test_refusal_token_is_emitted_live(self, repo_root, tmp_path):
+        """Teeth: a catalog actually refused prints REFUSE as the FIRST WORD
+        on stderr — the vocabulary is runtime behavior, not string literals
+        sitting in sources."""
+        jq = shutil.which("jq")
+        if jq is None:  # pragma: no cover - ubuntu runners ship jq
+            pytest.skip("jq binary unavailable in this venue")
+        catalog = tmp_path / "plugins.json"
+        catalog.write_text(json.dumps({"plugins": []}))
+        r = subprocess.run(
+            [jq, "-e", "-r", "-f", str(repo_root / self.GATE), str(catalog)],
+            capture_output=True, text=True, timeout=60,
+        )
+        assert r.returncode != 0
+        assert r.stderr.startswith("REFUSE: "), r.stderr
+        assert "plugins array is empty" in r.stderr
