@@ -30,6 +30,15 @@
 #     (name, version) pairs alone cannot catch it: a third row with a fresh
 #     semver carries a unique pair, so the cap needs its own refusal arm
 #     (review phlix-plugins-018; the schema text only asserted the law before).
+#   * an entry's optional `channel` marker disagrees with the channel IMPLIED
+#     by its version (dev rows must mark "dev", release rows "release"; absent
+#     is lawful — the implied form), or two rows under one name derive the SAME
+#     channel: the (name, version) dedup plus the two-entry cap still accept a
+#     name carrying TWO release rows with distinct semvers, and a per-channel
+#     consumer (finding phlix-plugins-002: server pinFor takes the FIRST
+#     verified row per name, so a shadowed dev twin never delivers) needs the
+#     (name, channel) pair itself unique. Derived channel = explicit channel
+#     where present, else version-literal (dev/else release). S-registry-02.
 #
 # The ajv JSON-Schema step remains the authoritative FULL-schema check; this
 # mirror exists so the PHP-first updater can gate without pulling a Node
@@ -72,6 +81,7 @@ def repo_basename: sub("/$"; "") | capture("/(?<b>[^/]+)$").b;
     or badstr("version"; VERSION)
     or badstr("minServerVersion"; SEMVER)
     or (.version == "dev" and .verified == true)
+    or ((.channel != null) and (.channel != (if .version == "dev" then "dev" else "release" end)))
     or ((.tags != null) and (
           ((.tags | type) != "array")
           or ((.tags | length) > TAG_MAX)
@@ -95,6 +105,7 @@ def repo_basename: sub("/$"; "") | capture("/(?<b>[^/]+)$").b;
 | ($p | map([.name, .version])) as $pairs
 | ($p | sort_by([.name, (if .version == "dev" then 1 else 0 end), .version])) as $sorted
 | ([$p | group_by(.name)[] | select(length > 2) | .[0].name]) as $overcap
+| ([$p[] | [.name, (.channel // (if .version == "dev" then "dev" else "release" end))]]) as $twinKeys
 | if $p != $sorted then
     "ERROR: plugins.json is not sorted canonically (name asc, dev last within name; version tie-break).\n  got:  \($pairs | tostring)\n  want: " + (($sorted | map([.name, .version])) | tostring)
     | halt_error(1)
@@ -106,6 +117,10 @@ def repo_basename: sub("/$"; "") | capture("/(?<b>[^/]+)$").b;
     "ERROR: more than two entries share a name — the per-name cap admits ONE release entry plus ONE dev entry: "
     + ($overcap | join(", "))
     | halt_error(1)
+  elif (($twinKeys | unique) | length) != ($twinKeys | length) then
+    "ERROR: duplicate (name, channel) pair(s) — every name must resolve to at most ONE row per channel (channel explicit or implied by version): "
+    + ([$twinKeys[] | select(. as $tc | ([$twinKeys[] | select(. == $tc)] | length) > 1)] | unique | tostring)
+    | halt_error(1)
   else
-    "OK: \($pairs | length) entries — valid JSON, canonical order (name, dev-last within name, version tie-break), schema-shape mirror clean (incl. dev-never-verified), no duplicate (name, version) pairs, name matches repo basename (NAME_BASENAME_OVERRIDES consulted), no name exceeds the two-entry cap (one release + one dev)."
+    "OK: \($pairs | length) entries — valid JSON, canonical order (name, dev-last within name, version tie-break), schema-shape mirror clean (incl. dev-never-verified and channel consistency), no duplicate (name, version) pairs, name matches repo basename (NAME_BASENAME_OVERRIDES consulted), no name exceeds the two-entry cap (one release + one dev), and (name, channel) pairs are unique."
   end

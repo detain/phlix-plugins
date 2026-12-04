@@ -90,6 +90,11 @@
           "type": "string",
           "pattern": "^(?:dev|(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)(?:-(?:(?:0|[1-9]\\d*|\\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\\.(?:0|[1-9]\\d*|\\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\\+[0-9a-zA-Z-]+(?:\\.[0-9a-zA-Z-]+)*)?)$"
         },
+        "channel": {
+          "description": "Release channel this entry belongs to. OPTIONAL additive marker: the channel is IMPLIED by `version` (the literal \"dev\" means the dev channel, a semver means the release channel), and where `channel` is present it MUST agree with that implication — the if/then/else consistency arm below carries the law, mirrored by scripts/catalog-gate.jq. Marking a dev twin explicitly lets catalog consumers resolve a name's release and dev rows BY CHANNEL instead of relying on sort position: a first-match-by-name lookup lands on the release twin, and the dev entry never delivers. Fresh updater rows omit the key (the implied form stays valid); carried dev rows preserve the migrated explicit \"dev\". Catalog metadata only: the current server never parses this field.",
+          "type": "string",
+          "enum": ["release", "dev"]
+        },
         "minServerVersion": {
           "description": "Minimum Phlix server version the plugin declares (from its plugin.json phlix_min_server_version at the pinned ref). REQUIRED: a plugin that cannot declare a minimum server version predates the install contract and must not occupy the official catalog. The escape hatch for a relaxed forked catalog is editing that fork's own copy of this schema — not shipping entries without the field. Enforcement status unchanged: catalog metadata only — the current server does NOT include this field in its catalog wire shape and does not gate the admin UI before download; it enforces compatibility at install time from the plugin's own manifest (PluginLoader::satisfiesServerVersion).",
           "type": "string",
@@ -127,6 +132,27 @@
           "items": {
             "type": "string",
             "pattern": "^[a-z0-9](?:[a-z0-9._-]{0,48}[a-z0-9])?$"
+          }
+        }
+      },
+      "if": {
+        "properties": {
+          "version": {
+            "const": "dev"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "channel": {
+            "const": "dev"
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "channel": {
+            "const": "release"
           }
         }
       }

@@ -38,7 +38,8 @@ in the README and enforced by CI:
 15. Catalog-gate negative suite: scripts/catalog-gate.jq is the canonical
     structural refusal invoked by BOTH workflows (schema job + updater
     pre-push/re-gate); every law it enforces — canonical order, unique
-    (name, version) pairs, dev-never-verified, ref/sha/version shapes, the
+    (name, version) pairs, dev-never-verified, channel/version agreement and
+    unique (name, channel) pairs, ref/sha/version shapes, the
     name/repo-basename cross-check and the at-most-twice-per-name cap — is
     pinned to actually REJECT a one-law mutation of an otherwise-valid
     catalog, plain jq on the same command line CI pins. A silently dead arm
@@ -2938,3 +2939,184 @@ class TestCatalogGateNegative:
             f"stderr={result.stderr!r}")
         assert "phlix-plugin-alpha" in result.stderr, (
             f"cap refusal must NAME the offending entry: stderr={result.stderr!r}")
+
+
+class TestChannelSeparation:
+    """(finding phlix-plugins-002 / S-registry-02) Channel law — the dev twin
+    is reachable BY CHANNEL.
+
+    A name's release and dev rows sit adjacent in canonical order (release
+    first), so a consumer that resolves by name alone — the server's pinFor
+    takes the FIRST entry whose recomputed verified() is true, with no channel
+    parameter — lands on the release twin permanently: the dev row never
+    delivers. The registry-side half of the cure separates the channels: an
+    OPTIONAL `channel` marker ("dev"/"release") that must agree with the
+    channel IMPLIED by `version` (schema if/then/else + gate mirror), and a
+    gate law that (name, derived-channel) pairs are unique — derived channel
+    being the explicit marker where present, else the version literal's
+    implication. The pair-law is strictly stronger than dedup-plus-cap: two
+    release rows with distinct semvers pass (name, version) uniqueness and the
+    two-entry cap, yet collide on (name, channel). Optionality is load-bearing:
+    the updater cannot emit the key on FRESH rows yet, so implied-form entries
+    must stay valid, and the migrated carried dev rows keep the unchanged
+    server's parser readable (unknown keys are not parsed there — catalog
+    metadata only).
+    """
+
+    @staticmethod
+    def _derived_channel(entry):
+        """Python mirror of the gate's derivation: explicit channel wins,
+        absent channel falls back to the version literal's implication."""
+        channel = entry.get("channel")
+        if channel is not None:
+            return channel
+        return "dev" if entry["version"] == "dev" else "release"
+
+    def test_live_channel_marks_agree_with_implied_version(self, catalog):
+        """Wherever the live catalog carries an explicit channel, it agrees
+        with the channel version implies — no drift between the two faces."""
+        for entry in catalog["plugins"]:
+            if "channel" in entry:
+                assert entry["channel"] == self._derived_channel(entry), (
+                    f"{entry['name']}@{entry['version']} carries channel "
+                    f"{entry['channel']!r} against its implied channel"
+                )
+
+    def test_live_dev_rows_carry_channel_marks(self, catalog):
+        """Migration sentinel: the shipped catalog's dev rows carry the
+        explicit mark (non-vacuously), so the bot-carried shape the server
+        shadowing fix will resolve by is actually in the file."""
+        devs = [e for e in catalog["plugins"] if e["version"] == "dev"]
+        assert devs, "live catalog has no dev rows at all"
+        marked = [e for e in devs if e.get("channel") == "dev"]
+        assert marked, "no dev row carries an explicit channel mark"
+        assert len(marked) == len(devs), (
+            "every CURRENT dev row must carry channel=dev after the "
+            "S-registry-02 migration; unmarked rows here are a lost "
+            f"migration: {sorted(e['name'] for e in devs if e not in marked)}"
+        )
+
+    def test_live_name_channel_pairs_unique(self, catalog):
+        """The reachability precondition itself: every name resolves to at
+        most ONE row per derived channel."""
+        keys = [(e["name"], self._derived_channel(e)) for e in catalog["plugins"]]
+        dupes = {k for k in keys if keys.count(k) > 1}
+        assert not dupes, f"(name, channel) collision — a twin is unreachable: {dupes}"
+
+    def test_dev_twin_reachable_for_every_twin_name(self, catalog):
+        """For every name with a dev channel row, channel resolution finds
+        EXACTLY that row — independent of sort position — while the legacy
+        first-match-by-name rule still lands on the release twin (the shadow
+        this registry-side separation exists to end)."""
+        by_name = {}
+        for entry in catalog["plugins"]:
+            by_name.setdefault(entry["name"], []).append(entry)
+        twin_names = 0
+        for name, rows in sorted(by_name.items()):
+            dev_rows = [e for e in rows if self._derived_channel(e) == "dev"]
+            if not dev_rows:
+                continue
+            twin_names += 1
+            assert len(dev_rows) == 1, f"{name}: dev channel resolves to {len(dev_rows)} rows"
+            assert dev_rows[0]["version"] == "dev"
+            release_rows = [e for e in rows if self._derived_channel(e) == "release"]
+            if release_rows:
+                # canonical order keeps the release twin FIRST, so naive
+                # name-only lookup shadows the dev row — the finding's defect
+                assert rows[0] is release_rows[0] or rows[0]["version"] != "dev", (
+                    f"{name}: order law no longer puts the release row first"
+                )
+        assert twin_names, "synthetic expectation: the live catalog has twin names"
+
+    def test_schema_accepts_implied_and_agreeing_channels(self, schema_json):
+        """Backward-compat matrix on the schema: both implied forms (no
+        channel key) and both explicit agreeing forms validate."""
+        for version, channel in (
+            ("1.2.3", None), ("1.2.3", "release"),
+            ("dev", None), ("dev", "dev"),
+        ):
+            entry = _gate_neg_entry("phlix-plugin-alpha", version)
+            if channel is not None:
+                entry["channel"] = channel
+            jsonschema.validate(
+                {"schemaVersion": 2, "name": "t", "plugins": [entry]}, schema_json)
+
+    @pytest.mark.parametrize("version, channel", [
+        pytest.param("dev", "release", id="dev-row-marked-release"),
+        pytest.param("1.2.3", "dev", id="release-row-marked-dev"),
+        pytest.param("1.2.3", "beta", id="unknown-channel-value"),
+    ])
+    def test_schema_refuses_disagreeing_channel(self, schema_json, version, channel):
+        """The consistency arm has teeth: a channel that contradicts version
+        (or is not one of the two enum values) is refused."""
+        entry = _gate_neg_entry("phlix-plugin-alpha", version)
+        entry["channel"] = channel
+        with pytest.raises(jsonschema.ValidationError):
+            jsonschema.validate(
+                {"schemaVersion": 2, "name": "t", "plugins": [entry]}, schema_json)
+
+    def test_gate_positive_channel_marked_catalog(self, repo_root, tmp_path):
+        """The gate ACCEPTS the migrated shape — explicit marks where present
+        — on the synthetic twin pair (control for the refusals below)."""
+        doc = _gate_neg_catalog()
+        doc["plugins"][1]["channel"] = "dev"
+        path = tmp_path / "plugins.json"
+        path.write_text(json.dumps(doc))
+        result = TestCatalogGateNegative._run_gate(repo_root, path)
+        assert result.returncode == 0, f"gate reddened the lawful marked shape: {result.stderr!r}"
+        assert "OK: 3 entries" in result.stdout
+
+    @pytest.mark.parametrize("mutate, expect", [
+        # channel/version disagreement is a shape-law violation (same arm as
+        # dev-never-verified, which shares the map clause).
+        pytest.param(_gate_neg_set_field(1, channel="release"), "malformed entry",
+                     id="channel-mismatch-dev-row-marked-release"),
+        pytest.param(_gate_neg_set_field(0, channel="dev"), "malformed entry",
+                     id="channel-mismatch-release-row-marked-dev"),
+        pytest.param(_gate_neg_set_field(0, channel="beta"), "malformed entry",
+                     id="channel-value-unknown"),
+        # The strictly-stronger uniqueness law: swap alpha's DEV row for a
+        # SECOND release row (distinct semver at its canonical position) —
+        # shape, basename, ORDER, (name, version) dedup and the two-entry cap
+        # ALL still pass; only the (name, channel) arm can refuse.
+        pytest.param(
+            _gate_neg_transform(
+                lambda ps: [ps[0], _gate_neg_entry("phlix-plugin-alpha", "2.0.0"), ps[2]]),
+            "duplicate (name, channel)", id="second-release-row-twin-collision"),
+    ])
+    def test_gate_channel_mutations_refused(self, repo_root, tmp_path, mutate, expect):
+        """One-law mutations of the channel family are refused at their OWN
+        arm (plain jq, CI's exact command line), so a dead channel arm cannot
+        hide behind a different error."""
+        path = tmp_path / "plugins.json"
+        path.write_text(json.dumps(mutate(_gate_neg_catalog())))
+        result = TestCatalogGateNegative._run_gate(repo_root, path)
+        assert result.returncode != 0, (
+            f"gate ACCEPTED a catalog mutation it exists to refuse "
+            f"(expected stderr fragment {expect!r}); stderr={result.stderr!r}")
+        assert expect in result.stderr, (
+            f"refused at the WRONG arm (expected {expect!r}): stderr={result.stderr!r}")
+
+    def test_gate_two_release_rows_pass_every_older_arm(self, repo_root, tmp_path):
+        """Discrimination proof: the second-release-row catalog above was
+        crafted so the three older structural laws it brushes against all
+        still hold — computed here in Python, independent of the gate — so
+        its refusal demonstrably belongs to the NEW (name, channel) arm and
+        the old gate (dedup + cap) provably passed this shape."""
+        plugins = [
+            _gate_neg_entry("phlix-plugin-alpha", "1.0.0"),
+            _gate_neg_entry("phlix-plugin-alpha", "2.0.0"),
+            _gate_neg_entry("phlix-plugin-beta", "1.0.0"),
+        ]
+        pairs = [(e["name"], e["version"]) for e in plugins]
+        assert len(pairs) == len(set(pairs)), "dedup arm would fire — fixture not discriminating"
+        assert max(sum(1 for e in plugins if e["name"] == n) for n in {p[0] for p in pairs}) <= 2, \
+            "cap arm would fire — fixture not discriminating"
+        canonical = sorted(plugins, key=lambda e: (e["name"], e["version"] == "dev", e["version"]))
+        assert plugins == canonical, "order arm would fire — fixture not discriminating"
+        doc = {"schemaVersion": 2, "name": "t", "plugins": plugins}
+        path = tmp_path / "plugins.json"
+        path.write_text(json.dumps(doc))
+        result = TestCatalogGateNegative._run_gate(repo_root, path)
+        assert result.returncode != 0 and "duplicate (name, channel)" in result.stderr, (
+            f"two release rows must fall to the (name, channel) arm: stderr={result.stderr!r}")
