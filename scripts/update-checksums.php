@@ -142,7 +142,7 @@ function semverReFromSchema(): string
         ? ($schema['$defs']['plugin']['properties']['minServerVersion']['pattern'] ?? null)
         : null;
     if (!is_string($pattern) || $pattern === '' || @preg_match('~' . $pattern . '~', '1.0.0') !== 1) {
-        fwrite(STDERR, 'FATAL: semver authority missing or malformed: plugins.schema.json' . chr(10));
+        fwrite(STDERR, 'REFUSE: semver authority missing or malformed: plugins.schema.json' . chr(10));
         exit(1);
     }
     return '~' . $pattern . '~';

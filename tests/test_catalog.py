@@ -4194,17 +4194,29 @@ class TestRefusalVocabulary:
 
     def test_updater_validation_surfaces_speak_refuse(self, updater_php):
         """Every fail-closed VALIDATION/TRUST arm carries the token (admission
-        allowlist, catalog parse/shape, and the three tarball trust refusals);
-        the operational exits keep ERROR — the documented split."""
+        allowlist, catalog parse/shape, semver authority, and the three
+        tarball trust refusals); the operational exits keep ERROR — the
+        documented split. Bare quoted `'FATAL: ` is the fourth-token class
+        that once slipped through: zero occurrences on a validation stop are
+        censused. The carve-out is deliberate and total — the simulation
+        harness's `FATAL(sim)`/`FATAL(fixture-test)` arms speak a separate
+        plumbing vocabulary (paren after FATAL, exit(2) kills, no quoted
+        `'FATAL: ` literal) pinned by TestUpdaterSimFixtures, so they are
+        catalog-harness usage errors, not validation verdicts."""
         for frag in (
             "REFUSE: admission allowlist missing",
             "REFUSE: plugins.json is not valid JSON",
             "REFUSE: plugins.json has no 'plugins' array",
+            "REFUSE: semver authority missing or malformed",
         ):
             assert frag in updater_php, f"updater refusal surface lost token: {frag!r}"
         assert updater_php.count("REFUSE: tarball for") == 3, (
             "curl partial-bytes / redirect-ownership / gzip-integrity trust "
             "refusals must all speak REFUSE")
+        assert updater_php.count("'FATAL: ") == 0, (
+            "a bare FATAL:-prefixed validation stop reappeared — every "
+            "job-killing validation verdict must speak REFUSE; sim/"
+            "fixture-test harness kills carry FATAL( and stay exempt")
         for operational in (
             "ERROR: could not write state file",
             "ERROR: discovery returned no repos",
