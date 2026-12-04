@@ -106,7 +106,7 @@
           "pattern": "^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)(?:-(?:(?:0|[1-9]\\d*|\\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\\.(?:0|[1-9]\\d*|\\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\\+[0-9a-zA-Z-]+(?:\\.[0-9a-zA-Z-]+)*)?$"
         },
         "verified": {
-          "description": "Catalog maintainer's attestation: whether a human reviewed this entry. NOT an install control on the current server — the server never parses this boolean. The default-deny install gate is the pin itself: the server recomputes an entry's verified state from ref + artifactSha256 presence (CatalogEntry::verified()) and refuses only an incomplete pin (operator override PHLIX_PLUGINS_ALLOW_UNVERIFIED=1), which is why dev-channel entries stay installable while always carrying false. Auto-discovered entries start false. The updater RESETS a carried true to false as a re-attestation event when the pin moves outside fast-forward lineage, or when a tag is recreated (same version, different commit).",
+          "description": "Catalog maintainer's attestation: whether a human reviewed this entry. NOT an install control on the current server — the server never parses this boolean. The default-deny install gate is the pin itself: the server recomputes an entry's verified state from ref + artifactSha256 presence (CatalogEntry::verified()) and refuses only an incomplete pin (operator override PHLIX_PLUGINS_ALLOW_UNVERIFIED=1), which is why dev-channel entries stay installable while always carrying false. Auto-discovered entries start false. The updater RESETS a carried true to false as a re-attestation event when the pin moves outside fast-forward lineage, or when a tag is recreated (same version, different commit). The key name is historical — the field only ever carries the attestation, never a gate — so a future schemaVersion will rename it to attested to match the recomputed wire flag and the stored reality alike; until then this description states that reality, and the rename (with a matching server wire field) is tracked registry-side.",
           "type": "boolean"
         },
         "deprecated": {
@@ -126,7 +126,7 @@
           "type": "string"
         },
         "tags": {
-          "description": "Optional free-form tags, bounded to mirror the updater's tag-sync and the catalog gate: every tag is lowercase-alphanumeric start/end with interior [._-] (GitHub's topic charset plus '.'), at most 48 interior chars, and at most 20 tags per entry — so tag farming by a repo adding bulk topics cannot mint an unbounded published tag list.",
+          "description": "Optional free-form tags, bounded to mirror the updater's tag-sync and the catalog gate: every tag is lowercase-alphanumeric start/end with interior [._-] (GitHub's topic charset plus '.'), at most 48 interior chars — 50 characters in total — and at most 20 tags per entry (the README `tags` row documents both bounds, and a test re-derives them from maxItems plus this pattern), so tag farming by a repo adding bulk topics cannot mint an unbounded published tag list.",
           "type": "array",
           "maxItems": 20,
           "items": {

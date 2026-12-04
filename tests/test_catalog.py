@@ -20,7 +20,9 @@ in the README and enforced by CI:
 11. Operator-facing truth tripwires: the README entry-field table and the
     schema descriptions state what the server actually enforces (the
     ref + artifactSha256 pin) — attestation-only flags are never described
-    as install controls — see TestOperatorFacingFieldTruth
+    as install controls (incl. the Verified-column legend under the Plugins
+    table and the schema-re-derived `tags` bounds in the README row)
+    — see TestOperatorFacingFieldTruth
 12. README catalog mirror: the Plugins table, its entry-count line, and the
     `type`-row cohort claim are machine-derived from plugins.json and
     re-generated inside the suite, so a 6-hour bot pin move can never again
@@ -977,6 +979,77 @@ class TestOperatorFacingFieldTruth:
             desc = props[field]["description"]
             assert lie not in desc, f"schema {field} description asserts unparsed server behavior: {lie!r}"
             assert "metadata only" in desc.lower(), f"schema {field} description missing the metadata-only truth"
+
+    def test_readme_verified_column_has_a_legend(self, repo_root):
+        """(phlix-plugins-022 / S-registry-28) The table's Verified column is
+        publisher attestation, not an install gate — that reading must be LEGENDED
+        under the Plugins table in the same pin vocabulary the `verified` field
+        row uses, so a `false` in the trust column can never be misread as an
+        install refusal."""
+        readme = (repo_root / "README.md").read_text()
+        segment = readme[readme.index("## Plugins"):readme.index("## Catalog format")]
+        lines = segment.splitlines()
+        header_at = next(
+            (i for i, line in enumerate(lines)
+             if line.startswith("| Plugin | Type | Release | Min Server | Verified | Repo |")),
+            None,
+        )
+        assert header_at is not None, "README lost the Plugins table header"
+        under_table = "\n".join(lines[header_at:])
+        for truth in ("publisher-attested entry", "not an install gate", "complete pin"):
+            assert truth in under_table, (
+                f"Verified-column legend under the Plugins table missing {truth!r} "
+                "(the column is maintainer attestation; the install gate is the pin)"
+            )
+
+    def test_readme_tags_row_states_the_schema_bounds(self, repo_root, schema_json):
+        """(phlix-plugins-033 / S-registry-28) The README `tags` row must document
+        the schema's tag bounds — and they are RE-DERIVED here (maxItems plus the
+        charset pattern's 1 + {0,N} + 1 total length), so moving a bound in the
+        schema reddens the suite until the doc line is re-synced: the same
+        anti-rot doctrine as the Plugins table mirror, applied to the schema."""
+        tags = schema_json["$defs"]["plugin"]["properties"]["tags"]
+        count = tags["maxItems"]
+        m = re.fullmatch(
+            r"\^\[a-z0-9\]\(\?:\[a-z0-9\._-\]\{0,(\d+)\}\[a-z0-9\]\)\?\$",
+            tags["items"]["pattern"],
+        )
+        assert m, (
+            "tags charset pattern changed shape — re-derive the README bound from "
+            f"the new pattern: {tags['items']['pattern']!r}"
+        )
+        total = 1 + int(m.group(1)) + 1
+        row = self._readme_row(repo_root, "tags")
+        assert f"at most {total} characters total" in row, (
+            f"README tags row must state the schema's {total}-character per-tag bound"
+        )
+        assert f"max {count} per entry" in row, (
+            f"README tags row must state the schema's max {count} tags per entry"
+        )
+
+    def test_tags_bounds_pin_is_schema_driven_not_hardcoded(self, schema_json):
+        """Teeth proof (mirror idiom of the table projection): the expected bound
+        is DERIVED from the schema, so a widened pattern in a throwaway schema
+        copy must move the computed total — a hardcoded '50' snapshot could not
+        catch the drift class phlix-plugins-033 names."""
+        import copy
+        def derive(schema):
+            t = schema["$defs"]["plugin"]["properties"]["tags"]
+            m = re.fullmatch(
+                r"\^\[a-z0-9\]\(\?:\[a-z0-9\._-\]\{0,(\d+)\}\[a-z0-9\]\)\?\$",
+                t["items"]["pattern"],
+            )
+            return t["maxItems"], 1 + int(m.group(1)) + 1
+        base = derive(schema_json)
+        widened = copy.deepcopy(schema_json)
+        widened["$defs"]["plugin"]["properties"]["tags"]["items"]["pattern"] = (
+            widened["$defs"]["plugin"]["properties"]["tags"]["items"]["pattern"]
+            .replace("{0,48}", "{0,49}")
+        )
+        assert derive(widened) != base, (
+            "derived bound stayed put under a schema mutation — the expectation "
+            "is hardcoded and cannot catch README drift"
+        )
 
 
 class TestReadmeTableMirrorCatalog:

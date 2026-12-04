@@ -12,18 +12,23 @@ another catalog URL, or paste a single plugin repo URL directly.
 
 ## Plugins
 
-The catalog currently carries **20 plugin names / 40 entries** — a name normally
-appears twice (a semver `release` entry plus a `"dev"` twin, see the `version`
-field below; the dev twins are omitted from the table). This table mirrors the
-release entries of [`plugins.json`](plugins.json) **at this commit** — a machine-derived
-view (one row per name: its release entry, or its dev entry as `— (dev-only)`
-when the release was lawfully skipped), and a pytest tripwire —
-`TestReadmeTableMirrorCatalog` in [`tests/test_catalog.py`](tests/test_catalog.py) —
-regenerates every row below and the count line above straight from the catalog, so
-the suite reddens whenever README drifts from plugins.json (the updater rewrites the
-catalog on a 6-hour bot cadence and never touches this file). `plugins.json` stays
-the source of truth, and remember `master` is not operator-live until a catalog
-release tag is cut
+The catalog currently carries **20 plugin names / 40 entries**:
+
+- a name normally appears twice in `plugins.json` — a semver `release` entry plus
+  a `"dev"` twin (see the `version` field below; the dev twins are omitted from
+  the table);
+- the table below mirrors the release entries of [`plugins.json`](plugins.json)
+  **at this commit** — a machine-derived view, one row per name: its release
+  entry, or its dev entry as `— (dev-only)` when the release was lawfully skipped;
+- a pytest tripwire — `TestReadmeTableMirrorCatalog` in
+  [`tests/test_catalog.py`](tests/test_catalog.py) — **checks every row below and
+  the count line above regenerate identically** straight from the catalog: it
+  compares and fails only, it never rewrites this file. The suite reddens whenever
+  README drifts from plugins.json (the updater rewrites the catalog on a 6-hour
+  bot cadence and never touches this file).
+
+`plugins.json` stays the source of truth, and remember `master` is not
+operator-live until a catalog release tag is cut
 ([Publishing a catalog release](#publishing-a-catalog-release-what-servers-actually-read)).
 
 | Plugin | Type | Release | Min Server | Verified | Repo |
@@ -48,6 +53,12 @@ release tag is cut
 | Trakt | `scrobbler` | 1.5.0 | ≥ 1.2.0 | true | [phlix-plugin-trakt](https://github.com/detain/phlix-plugin-trakt) |
 | Void Bloom Theme | `ui-theme` | 1.0.0 | ≥ 0.44.0 | false | [phlix-plugin-void-bloom-theme](https://github.com/detain/phlix-plugin-void-bloom-theme) |
 | Volcanic Ember Theme | `ui-theme` | 1.0.0 | ≥ 0.44.0 | false | [phlix-plugin-volcanic-ember-theme](https://github.com/detain/phlix-plugin-volcanic-ember-theme) |
+
+> **Verified column legend:** `true` marks a **publisher-attested entry** — a
+> human catalog maintainer has reviewed it. The column is **not an install gate**:
+> the server installs any entry with a **complete pin**
+> (`ref` + `artifactSha256`) regardless of this column, and recomputes the wire
+> `verified` from pin presence (see the `verified` field below).
 
 > **Phantom Mint duplicate:** the catalog once carried two Phantom Mint `ui-theme` names. Owner ruling 2026-11-12: the bare `phlix-plugin-phantom-mint` is **retired** — install `phlix-plugin-phantom-mint-theme` (the kept, canonical repo). The ruling is now encoded as data (S-registry-05): the bare name lives in `.retired` of [`scripts/admission-allowlist.json`](scripts/admission-allowlist.json) (the retirement ledger — SSOT), the updater **skips** its discovery and **prunes** any rows it still holds on every run, [`scripts/catalog-gate.jq`](scripts/catalog-gate.jq) refuses any entry under a retired name via `RETIRED_NAMES` (hand-re-adds included), and [`plugins.schema.json`](plugins.schema.json) carries an optional `retired` keyword so external/transitional catalogs can express the same vocabulary. The bare rows are therefore gone from `plugins.json` (and from the machine-derived table above) even though the bare repo **still carries** the `phlix-plugin` topic (live-verified 2026-12-04) — convergence no longer waits on topic loss. The owner belt (strip the topic or archive `detain/phlix-plugin-phantom-mint`) is now optional hygiene — see *Hand-repinning*.
 
@@ -138,7 +149,7 @@ Per-**entry** fields (each object in `plugins`):
 | `retired` | no | Tombstone marker for an owner-retired identity. **Vocabulary only — the official catalog carries NO entry with this field:** retirement is enforced as data (admission allowlist `.retired` is the ledger; `update-checksums` prunes the rows; `scripts/catalog-gate.jq`'s `RETIRED_NAMES` arm refuses presence, hand-re-adds included), so a `retired: true` row never ships in `plugins.json`; the keyword exists for forked/transitional catalogs that mark retirement in place. **Catalog metadata only:** the current server does not parse this field. |
 | `summary` / `description` | no | Short / long description. |
 | `author` | no | Catalog-declared author/owner. |
-| `tags` | no | Bounded tags (lowercase-alnum `[._-]` charset, max 20 per entry); the updater unions repo topics (minus a dynamic majority-family denylist **and** an owner-curated static floor such as `media-server`/`plex`/`composer-package`) with curated tags (minus the static floor only). |
+| `tags` | no | Bounded tags (lowercase-alnum `[._-]` charset, each tag at most 50 characters total, max 20 per entry — both bounds are the schema's, and a test re-derives them from [`plugins.schema.json`](plugins.schema.json), so this row reddens if the schema moves and README drifts); the updater unions repo topics (minus a dynamic majority-family denylist **and** an owner-curated static floor such as `media-server`/`plex`/`composer-package`) with curated tags (minus the static floor only). |
 
 **Manifest-side note (`signature`) — recorded triage.** The `signature` key in each
 plugin's own `plugin.json` — the manifest `validate-catalog.yml`'s blocking manifest job checks
@@ -188,12 +199,15 @@ plugin's entry from the plugin repo's current state, then pushes when anything
 moved.
 
 Admission runs on a four-rung trust ladder, and each rung is curated by a
-different actor: the **topic** (self-declared by a repo owner) makes a plugin
-*visible*; the **admission allowlist** (`scripts/admission-allowlist.json`,
-owner-curated through human commits) makes it *catalog-eligible*; the
-**pin + digest** (`ref` + `artifactSha256`, mechanical, re-verified on every
-download by the server) makes it *installable*; the **`verified` attestation**
-(a human catalog maintainer's review) vouches for its *content*.
+different actor:
+
+- the **topic** (self-declared by a repo owner) makes a plugin *visible*;
+- the **admission allowlist** (`scripts/admission-allowlist.json`, owner-curated
+  through human commits) makes it *catalog-eligible*;
+- the **pin + digest** (`ref` + `artifactSha256`, mechanical, re-verified on
+  every download by the server) makes it *installable*;
+- the **`verified` attestation** (a human catalog maintainer's review) vouches
+  for its *content*.
 
 - **Admission contract:** discovery makes a repo visible; admission is the
   second, curated gate. A repo enters the catalog iff it is in the `detain`
