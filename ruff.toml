@@ -1,0 +1,10 @@
+# Minimal ruff config for the registry validation repo (review phlix-plugins-036).
+# The CI lint step runs `python -m ruff check tests/` — the repo Python that the
+# pytest job executes. Kept deliberately small: correctness rules only (pyflakes
+# F + the pycodestyle E4/E7/E9 subsets ruff enables by default), no style nitpicks,
+# so the linter stays a cheap gate instead of a reformatting project.
+target-version = "py312"
+line-length = 100
+
+[lint]
+select = ["E4", "E7", "E9", "F"]

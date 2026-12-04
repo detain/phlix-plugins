@@ -217,9 +217,19 @@ jobs:
           # requirements-test.txt, never silent resolution.
           python -m pip install -q --require-hashes -r requirements-test.txt
 
+      - name: Run ruff lint (tests/)
+        run: |
+          # (review phlix-plugins-027) the CI-shape ruff from requirements-test.txt,
+          # not an ad-hoc `pip install ruff` — the M-07 no-float law applies to the
+          # linter too. Checks the repo Python this job actually executes.
+          python -m ruff check tests/
+
       - name: Run pytest tests
         run: |
-          python -m pytest tests/ -v --tb=short --cov=. --cov-report=term-missing
+          # (review phlix-plugins-026) bare pytest, no coverage: the flags collected
+          # nothing (repo Python lives under tests/ and scripts/) and emitted a
+          # vanity 0% term report, so they were removed rather than pointed.
+          python -m pytest tests/ -v --tb=short
 
   pin-drift:
     name: Pin-drift (blocking on push)
@@ -231,7 +241,7 @@ jobs:
     # don't hash to the recorded digest must never pass silently on the trunk —
     # review phlix-plugins__seceng M-05); stays advisory on pull requests so
     # external PRs don't flake on network/CDN hiccups while re-hashing every
-    # tarballs. Gated behind `needs: schema` (M-06): never fetch URLs minted
+    # tarball. Gated behind `needs: schema` (M-06): never fetch URLs minted
     # from an unvalidated catalog.
     continue-on-error: ${{ github.event_name == 'pull_request' }}
     needs: schema

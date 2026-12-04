@@ -133,7 +133,8 @@ class TestSortOrder:
         entries (version "dev") last within a name, version ascending as a
         deterministic tie-break — the same key validate-catalog.yml's jq gate
         enforces and the update-checksums workflow's usort comparator produces."""
-        key = lambda p: (p["name"], 1 if p["version"] == "dev" else 0, p["version"])
+        def key(p):
+            return (p["name"], 1 if p["version"] == "dev" else 0, p["version"])
         actual = [key(p) for p in plugins]
         expected = sorted(actual)
         assert actual == expected, f"Plugins not in canonical order. Got: {actual}"
@@ -1156,7 +1157,7 @@ class TestReadmeTableMirrorCatalog:
         ]
         assert not drift, "README Plugins table drifted from plugins.json — regenerate it " \
             "(machine-derived mirror; update-checksums moves pins on a 6h cadence " \
-            f"and never touches README):\n" + "\n".join(drift)
+            "and never touches README):\n" + "\n".join(drift)
 
     def test_readme_entry_count_line_matches_the_catalog(self, repo_root, plugins):
         """The prose count above the table ('N plugin names / M entries') is part of
@@ -1491,8 +1492,8 @@ class TestWorkflowContract:
         closure — no pin without at least one sha256."""
         assert "pip install -q --require-hashes -r requirements-test.txt" in validate_wf
         lock = (repo_root / "requirements-test.txt").read_text()
-        lines = [l.strip() for l in lock.splitlines() if l.strip() and not l.lstrip().startswith("#")]
-        pins = [idx for idx, l in enumerate(lines) if "==" in l]
+        lines = [ln.strip() for ln in lock.splitlines() if ln.strip() and not ln.lstrip().startswith("#")]
+        pins = [idx for idx, ln in enumerate(lines) if "==" in ln]
         assert len(pins) >= 12, "closure should pin the full transitive set"
         for idx in pins:
             following = lines[idx + 1] if idx + 1 < len(lines) else ""
@@ -3951,8 +3952,9 @@ class TestRetiredCatalogLaw:
         the marker is typed, not free text. The OFFICIAL catalog still carries
         zero retired entries (live rows above; the gate arm refuses presence)."""
         schema = schema_json  # conftest parses the schema file
-        doc = lambda e: {"schemaVersion": 2, "name": "retired-keyword probe",
-                         "plugins": [e]}
+        def doc(e):
+            return {"schemaVersion": 2, "name": "retired-keyword probe",
+                    "plugins": [e]}
         entry = dict(self.BARE_RELEASE)
         entry["retired"] = True
         jsonschema.validate(doc(entry), schema)  # marker accepted
