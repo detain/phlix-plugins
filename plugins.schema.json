@@ -133,6 +133,10 @@
             "type": "string",
             "pattern": "^[a-z0-9](?:[a-z0-9._-]{0,48}[a-z0-9])?$"
           }
+        },
+        "retired": {
+          "description": "Retirement vocabulary (S-registry-05 / phlix-plugins-007): an OPTIONAL boolean tombstone marker a FORKED or transitional catalog may carry to mark an owner-retired identity in place. The OFFICIAL plugins.json carries NO retired entries: retirement lives in scripts/admission-allowlist.json .retired (the SSOT), update-checksums prunes rows for retired names on every run, and scripts/catalog-gate.jq's RETIRED_NAMES arm refuses any retired name present — so a retired:true entry here is always a shape this estate rejects in its own catalog while the keyword stays valid for downstream consumers merging external catalogs. Servers do not parse this field.",
+          "type": "boolean"
         }
       },
       "if": {

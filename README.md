@@ -12,7 +12,7 @@ another catalog URL, or paste a single plugin repo URL directly.
 
 ## Plugins
 
-The catalog currently carries **21 plugin names / 42 entries** — a name normally
+The catalog currently carries **20 plugin names / 40 entries** — a name normally
 appears twice (a semver `release` entry plus a `"dev"` twin, see the `version`
 field below; the dev twins are omitted from the table). This table mirrors the
 release entries of [`plugins.json`](plugins.json) **at this commit** — a machine-derived
@@ -41,7 +41,6 @@ release tag is cut
 | Obsidian Flame Theme | `ui-theme` | 1.0.0 | ≥ 0.44.0 | false | [phlix-plugin-obsidian-flame-theme](https://github.com/detain/phlix-plugin-obsidian-flame-theme) |
 | OMDb | `metadata-provider` | 0.3.0 | ≥ 1.2.0 | true | [phlix-plugin-omdb](https://github.com/detain/phlix-plugin-omdb) |
 | OpenSubtitles | `subtitle-provider` | 0.6.0 | ≥ 1.2.0 | true | [phlix-plugin-opensubtitles](https://github.com/detain/phlix-plugin-opensubtitles) |
-| Phantom Mint | `ui-theme` | 1.0.0 | ≥ 0.44.0 | false | [phlix-plugin-phantom-mint](https://github.com/detain/phlix-plugin-phantom-mint) |
 | Phantom Mint Theme | `ui-theme` | 1.0.0 | ≥ 0.44.0 | false | [phlix-plugin-phantom-mint-theme](https://github.com/detain/phlix-plugin-phantom-mint-theme) |
 | Phantom Violet Theme | `ui-theme` | 1.0.1 | ≥ 0.44.0 | false | [phlix-plugin-phantom-violet-theme](https://github.com/detain/phlix-plugin-phantom-violet-theme) |
 | Sample Theme | `ui-theme` | 1.0.0 | ≥ 0.44.0 | false | [phlix-plugin-sample-theme](https://github.com/detain/phlix-plugin-sample-theme) |
@@ -50,7 +49,7 @@ release tag is cut
 | Void Bloom Theme | `ui-theme` | 1.0.0 | ≥ 0.44.0 | false | [phlix-plugin-void-bloom-theme](https://github.com/detain/phlix-plugin-void-bloom-theme) |
 | Volcanic Ember Theme | `ui-theme` | 1.0.0 | ≥ 0.44.0 | false | [phlix-plugin-volcanic-ember-theme](https://github.com/detain/phlix-plugin-volcanic-ember-theme) |
 
-> **Phantom Mint duplicate:** the catalog carries two Phantom Mint `ui-theme` names. Owner ruling 2026-11-12: the bare `phlix-plugin-phantom-mint` is **retired** — install `phlix-plugin-phantom-mint-theme` (the kept, canonical repo). The bare name stays in `plugins.json` (and so in this machine-derived table) while its repo is still discovered (the updater regenerates discovered entries and cannot carry this ruling); once the repo is archived or loses its `phlix-plugin` topic the updater keeps the entries unchanged (see *Admission contract*), so they must then be hand-removed — see *Hand-repinning*.
+> **Phantom Mint duplicate:** the catalog once carried two Phantom Mint `ui-theme` names. Owner ruling 2026-11-12: the bare `phlix-plugin-phantom-mint` is **retired** — install `phlix-plugin-phantom-mint-theme` (the kept, canonical repo). The ruling is now encoded as data (S-registry-05): the bare name lives in `.retired` of [`scripts/admission-allowlist.json`](scripts/admission-allowlist.json) (the retirement ledger — SSOT), the updater **skips** its discovery and **prunes** any rows it still holds on every run, [`scripts/catalog-gate.jq`](scripts/catalog-gate.jq) refuses any entry under a retired name via `RETIRED_NAMES` (hand-re-adds included), and [`plugins.schema.json`](plugins.schema.json) carries an optional `retired` keyword so external/transitional catalogs can express the same vocabulary. The bare rows are therefore gone from `plugins.json` (and from the machine-derived table above) even though the bare repo **still carries** the `phlix-plugin` topic (live-verified 2026-12-04) — convergence no longer waits on topic loss. The owner belt (strip the topic or archive `detain/phlix-plugin-phantom-mint`) is now optional hygiene — see *Hand-repinning*.
 
 ## Catalog format (`plugins.json`)
 
@@ -124,7 +123,7 @@ Per-**entry** fields (each object in `plugins`):
 |---|---|---|
 | `name` | yes | The plugin's manifest name (`^phlix-plugin-[a-z0-9][a-z0-9-]*$`). |
 | `title` | yes | Display name. |
-| `type` | yes | Plugin category — the full schema enum is `metadata-provider`, `scrobbler`, `subtitle-provider`, `notifier`, `player`, `integration`, `ui-theme`. (`ui-theme` — a plugin registering a `Phlix\Theming\ThemeSourceInterface` entry class — is the catalog's largest category by name count, 12 of the 21 current names.) |
+| `type` | yes | Plugin category — the full schema enum is `metadata-provider`, `scrobbler`, `subtitle-provider`, `notifier`, `player`, `integration`, `ui-theme`. (`ui-theme` — a plugin registering a `Phlix\Theming\ThemeSourceInterface` entry class — is the catalog's largest category by name count, 11 of the 20 current names.) |
 | `repo` | yes | Human repo URL the plugin lives at (`github.com/detain/phlix-plugin-*`). |
 | `ref` | yes | 40-char lowercase commit sha the entry is **pinned** to (not a branch/tag). |
 | `artifactSha256` | yes | Bare 64-hex sha256 of `…/archive/<ref>.tar.gz` (no `sha256:` prefix). |
@@ -136,6 +135,7 @@ Per-**entry** fields (each object in `plugins`):
 | `deprecated` | no | Whether the catalog maintainer marks this entry deprecated. **Catalog metadata only:** the current server does not parse this field — it neither warns operators nor changes installability; author-side vocabulary reserved for a future server-side deprecation surface. |
 | `yanked` | no | Whether this version has been withdrawn by the catalog maintainer. **Catalog metadata only:** the current server does not parse this field and does not hide entries from the listing — same reserved-vocabulary status as `deprecated`. |
 | `deprecationMessage` | no | Human-readable message intended for deprecated/yanked entries. **Catalog metadata only:** no current server or admin-UI surface reads it (see the `deprecated` / `yanked` rows). |
+| `retired` | no | Tombstone marker for an owner-retired identity. **Vocabulary only — the official catalog carries NO entry with this field:** retirement is enforced as data (admission allowlist `.retired` is the ledger; `update-checksums` prunes the rows; `scripts/catalog-gate.jq`'s `RETIRED_NAMES` arm refuses presence, hand-re-adds included), so a `retired: true` row never ships in `plugins.json`; the keyword exists for forked/transitional catalogs that mark retirement in place. **Catalog metadata only:** the current server does not parse this field. |
 | `summary` / `description` | no | Short / long description. |
 | `author` | no | Catalog-declared author/owner. |
 | `tags` | no | Bounded tags (lowercase-alnum `[._-]` charset, max 20 per entry); the updater unions repo topics (minus a dynamic majority-family denylist **and** an owner-curated static floor such as `media-server`/`plex`/`composer-package`) with curated tags (minus the static floor only). |
@@ -203,9 +203,10 @@ download by the server) makes it *installable*; the **`verified` attestation**
   [`scripts/admission-allowlist.json`](scripts/admission-allowlist.json) —
   owner-curated, human commits only, three lists: `.admit` (catalog-eligible),
   `.pending` (queued for review — an open proposal, no new one needed), and
-  `.retired` (declined: never admitted, never re-queued; a retired name that
-  already has catalog entries stops refreshing and ages at its last pin,
-  warned every run). The gate is fail-closed: a missing file, unparseable JSON,
+  `.retired` (declined: never admitted, never re-queued, and any `plugins.json`
+  rows the name still holds are PRUNED at write-back — `.retired` is the
+  retirement ledger, so a retired identity never ages in place as an
+  installable entry; S-registry-05). The gate is fail-closed: a missing file, unparseable JSON,
   or malformed list shape aborts the run rather than fall back to topic-only
   admission. A discovered
   repo that is simply unlisted never touches `plugins.json` — it is routed to
@@ -221,7 +222,8 @@ download by the server) makes it *installable*; the **`verified` attestation**
   `validate-catalog.yml`, on human pushes/PRs and the daily schedule (see the
   trust-root note above). A repo that is archived or loses its topic drops out
   of discovery: its existing entries are kept unchanged (named every run in a
-  `WARN … absent from discovery` line), not removed — see *Hand-repinning* below.
+  `WARN … absent from discovery` line), not removed — unless the name is also
+  `.retired`, whose rows the retirement prune deletes — see *Hand-repinning* below.
 - **Pending admission proposals:** when discovery returns a valid plugin-named
   repo that is neither admitted, already queued (`.pending`), nor declined
   (`.retired`), the run records it in `pending-admissions.json` (a workspace

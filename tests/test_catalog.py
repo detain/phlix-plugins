@@ -40,15 +40,20 @@ in the README and enforced by CI:
     pre-push/re-gate); every law it enforces — canonical order, unique
     (name, version) pairs, dev-never-verified, channel/version agreement and
     unique (name, channel) pairs, ref/sha/version shapes, the
-    name/repo-basename cross-check, the at-most-twice-per-name cap and the
-    unallowlisted near-duplicate name-pair tripwire — is
+    name/repo-basename cross-check, the at-most-twice-per-name cap, the
+    unallowlisted near-duplicate name-pair tripwire and the retired-name-
+    present tripwire (phlix-plugins-007 / S-registry-05) — is
     pinned to actually REJECT a one-law mutation of an otherwise-valid
     catalog, plain jq on the same command line CI pins. A silently dead arm
     ships poisoned bytes, and bot pushes never re-trigger CI, so the refusals
     need their own coverage — see TestCatalogGateNegative; the near-duplicate
     arm (prefix containment or '-'/'_' hyphen-fold, phlix-plugins-019) and its
     two-view exemption ledger (gate NEAR_DUP_ALLOWLIST + admission-allowlist
-    .near_duplicate) are pinned by TestNearDuplicateGateLaw
+    .near_duplicate) are pinned by TestNearDuplicateGateLaw — the phantom-mint
+    exemption in that ledger expired to EMPTY when S-registry-05 retired the
+    bare identity (the S-registry-17 prescription: the row leaving must prune
+    its exemption in the same wave); the retired-name law itself is pinned by
+    TestRetiredCatalogLaw
 """
 import base64
 import copy
@@ -2364,6 +2369,11 @@ class TestAdmissionAllowlist:
             "a name cannot be admitted and pending-queued at once"
         assert not set(data["retired"]) & set(data["pending"]), \
             "a retired name must not sit in the pending queue"
+        assert data["retired"] == sorted(data["retired"]), \
+            ".retired must be sorted (review-diffable retirement ledger)"
+        assert not set(data["retired"]) & set(data["admit"]), \
+            "a retired name must never sit in .admit — retirement and admission " \
+            "are mutually exclusive stances (S-registry-05)"
         names = {entry["name"] for entry in plugins}
         assert names <= set(data["admit"]), \
             f"cataloged names missing from .admit: {sorted(names - set(data['admit']))}"
@@ -2427,10 +2437,12 @@ class TestAdmissionAllowlist:
         assert admitted in out_names, "the admitted sibling must still refresh"
 
     def test_admission_retired_name_is_excluded_by_the_gate(self, wf, plugins, tmp_path):
-        """(S-registry-05 dependency) Retired names are excluded by the SAME
-        admission path: skipped like an invalid entry, never merged, never queued
-        anew — and because the repo is still cataloged and still discovered, the
-        stale-pin surfacing names it on the green run (signal, not gate)."""
+        """(S-registry-05 / phlix-plugins-007) A retired name is excluded by the
+        SAME admission path — and exclusion now means PRUNED: its catalog rows
+        leave plugins.json at write-back (retirement is a ledger, never an aging
+        pin). The discovery SKIP stays, the queue stays empty, and the stale-pin
+        surface must no longer name it — a pruned row cannot go stale; only the
+        release-skip warn for the kept sibling remains (CAT-4 semantics)."""
         php = shutil.which("php")
         if php is None:  # pragma: no cover
             pytest.skip("php binary unavailable in this venue")
@@ -2453,16 +2465,32 @@ class TestAdmissionAllowlist:
                            text=True, timeout=60)
         assert r.returncode == 0, f"{r.stderr}\n{r.stdout}"
         assert f"SKIP {gone}: retired by admission allowlist" in r.stdout, r.stdout
+        assert f"PRUNE {gone}: retired by admission allowlist" in r.stdout, \
+            "a retired name's catalog rows must be pruned at write-back"
         assert f"PENDING-QUEUE {gone}" not in r.stdout, "a retired name must never re-queue"
         queue = json.loads((tmp_path / "pending-admissions.json").read_text())
         assert queue == {"pending": []}, queue
         warn = [ln for ln in r.stdout.splitlines() if ln.startswith("::warning::stale-pin repos: ")]
-        assert len(warn) == 1 and gone in warn[0], \
-            f"retired-but-cataloged must surface as a stale pin: {warn}"
+        assert len(warn) == 1 and keep in warn[0] and gone not in warn[0], \
+            f"only the kept sibling may stale-pin; the pruned name cannot: {warn}"
         out = json.loads((tmp_path / "plugins.json").read_text())
-        seed_gone = [e for e in plugins if e["name"] == gone]
-        out_gone = [e for e in out["plugins"] if e["name"] == gone]
-        assert out_gone == seed_gone, "retired entries must stay byte-identical at their last pin"
+        assert [e for e in out["plugins"] if e["name"] == gone] == [], \
+            "retired rows must be pruned, never aged in place"
+        assert len(out["plugins"]) == len(plugins) - 2
+        assert {e["name"] for e in out["plugins"]} == names - {gone}
+        kept_dev = [e for e in out["plugins"]
+                    if e["name"] == keep and e["version"] == "dev"]
+        assert kept_dev and kept_dev[0]["ref"] == "a" * 40 \
+            and kept_dev[0]["artifactSha256"] == "0" * 64, \
+            "the admitted sibling must still refresh while retirement prunes"
+        kept_rel = [e for e in out["plugins"]
+                    if e["name"] == keep and e["version"] != "dev"]
+        assert kept_rel == [e for e in plugins
+                            if e["name"] == keep and e["version"] != "dev"], \
+            "the release-only skip must leave the kept release entry untouched"
+        changed = [ln for ln in r.stdout.splitlines() if ln.startswith("CHANGED_PLUGINS=")]
+        assert changed and gone in changed[0], \
+            f"the prune must count toward the change census: {changed}"
 
     def test_admission_gate_fails_closed_without_allowlist(self, wf, plugins, tmp_path):
         """A missing/unreadable allowlist aborts the run red — the admission gate
@@ -3263,24 +3291,32 @@ class TestNearDuplicateGateLaw:
         assert "phlix-plugin-trakt2 <-> phlix-plugin-trakt3" not in result.stderr, \
             f"sibling suffixes are not a couple: {result.stderr!r}"
 
-    def test_near_dup_allowlisted_mint_pair_passes(self, repo_root, tmp_path):
-        """The one owner-ruled couple ships allowlisted: a catalog exercising
-        the phantom-mint pair must stay GREEN — the law exempts ruled pairs,
-        it does not ban the shape outright."""
+    def test_near_dup_expired_mint_pair_is_refused_by_the_shipped_gate(self, repo_root, tmp_path):
+        """S-registry-05 flipped this law: the phantom-mint exemption was a
+        ledger entry, not a licence. The retired bare rows left plugins.json
+        and NEAR_DUP_ALLOWLIST expired to [] — and the retired-name arm behind
+        it refuses the bare name outright — so the same couple now REDS
+        exactly like an unlisted pair (re-admission needs a fresh owner ruling
+        in BOTH views: pinned by TestRetiredCatalogLaw)."""
         plugins = [
             _gate_neg_entry("phlix-plugin-alpha", "1.0.0"),
             _gate_neg_entry("phlix-plugin-phantom-mint", "1.0.0"),
             _gate_neg_entry("phlix-plugin-phantom-mint-theme", "1.0.0"),
         ]
         result = self._run_gate_on(repo_root, tmp_path, plugins)
-        assert result.returncode == 0, (
-            f"allowlisted couple must pass (exit {result.returncode}): {result.stderr}")
-        assert "OK: 3 entries" in result.stdout, result.stdout
+        assert result.returncode != 0, (
+            f"the expired mint exemption must refuse the couple: stdout={result.stdout!r}")
+        assert "near-duplicate" in result.stderr, result.stderr
+        assert "phlix-plugin-phantom-mint <-> phlix-plugin-phantom-mint-theme" \
+            in result.stderr, result.stderr
 
     def test_near_dup_teeth_empty_allowlist_reeves_the_mint_pair(self, repo_root, tmp_path):
         """Both teeth directions against a tmp copy of the shipped gate: with
-        NEAR_DUP_ALLOWLIST emptied, the mint fixture goes RED — the exemption
-        entry, not an accident of ordering, is what keeps it shipped."""
+        NEAR_DUP_ALLOWLIST emptied, the mint fixture goes RED — since
+        S-registry-05 the def IS shipped empty (the retirement expired the
+        exemption), so this variant reproduces the committed refusal as an
+        explicit lockstep tooth: the arm still convicts the couple when both
+        rows sit in the catalog."""
         gate_text = (repo_root / "scripts/catalog-gate.jq").read_text()
         assert self.GATE_DEF_NEEDLE in gate_text, "gate def needle drifted"
         variant = re.sub(
@@ -3329,7 +3365,9 @@ class TestNearDuplicateGateLaw:
         set of couples, parsed from the shipped artifacts — a ruling written
         into one view but not the other is caught here (the PHP updater reads
         only admit/pending/retired, so drift would otherwise be invisible to
-        CI until a human noticed which file lies)."""
+        CI until a human noticed which file lies). Today the locked set is
+        EMPTY: the phantom-mint retirement expired the couple from BOTH views
+        in the same wave — the guard now refuses any partial re-add drift."""
         gate_text = (repo_root / "scripts/catalog-gate.jq").read_text()
         match = self.NEAR_DUP_DEF_RE.search(gate_text)
         assert match is not None, "NEAR_DUP_ALLOWLIST def not found in the shipped gate"
@@ -3340,13 +3378,19 @@ class TestNearDuplicateGateLaw:
         assert gate_pairs == ledger_pairs, (
             f"gate view {sorted(gate_pairs)} drifted from the owner ledger "
             f"{sorted(ledger_pairs)}")
-        # Non-vacuity: the ledger is genuinely the phantom-mint ruling, and it
-        # really is a collision per the scan half (a drift of BOTH views to
-        # empty would keep this test honest, not silently green).
-        assert {tuple(self.MINT_PAIR)} <= gate_pairs, (
-            "the ruled phantom-mint couple must be present in the gate view")
+        # Non-vacuity, post-S-registry-05: the ledger is EMPTY on purpose —
+        # the retirement pruned the rows and expired the exemption in one
+        # wave. The scan half stays load-bearing: the couple STILL satisfies
+        # the predicate, so conviction is the law, not an accident of
+        # membership, and the retired name lives in the gate's retired view.
+        assert not gate_pairs and not ledger_pairs, (
+            f"the exemption ledger must be empty since the retirement: "
+            f"gate {sorted(gate_pairs)} ledger {sorted(ledger_pairs)}")
+        assert self.MINT_PAIR[0] in json.loads(
+            re.search(r"def RETIRED_NAMES: (\[.*?\]);", gate_text, re.DOTALL).group(1)), \
+            "the retired bare name must live in the gate's retired view instead"
         assert self._near_pairs(self.MINT_PAIR) == [self.MINT_PAIR], \
-            "the ruled couple must satisfy the law's own scan predicate"
+            "the retired couple still satisfies the law's own scan predicate"
 
     def test_near_dup_live_catalog_frontier_is_the_allowlist(self, repo_root):
         """The shipped catalog must sit precisely on the ruled exemption
@@ -3354,7 +3398,9 @@ class TestNearDuplicateGateLaw:
         exactly NEAR_DUP_ALLOWLIST — no unallowlisted near-duplicate ships in
         plugins.json, and no allowlist entry outlives a real collision (the
         bare phantom-mint row disappearing later must prune its exemption
-        in the same wave, per the README ruling's hand-remove step)."""
+        in the same wave — S-registry-05 executed exactly this prescription:
+        the rows left and the exemption was pruned in the same wave; the
+        ruling now lives as .retired data)."""
         plugins = json.loads((repo_root / "plugins.json").read_text())["plugins"]
         live_pairs = self._near_pairs([entry["name"] for entry in plugins])
         gate_text = (repo_root / "scripts/catalog-gate.jq").read_text()
@@ -3364,5 +3410,216 @@ class TestNearDuplicateGateLaw:
         assert {tuple(pair) for pair in live_pairs} == allowed, (
             f"live collisions {live_pairs} drifted from the allowlist "
             f"{sorted(allowed)} — every new near-duplicate is an owner decision")
-        assert {tuple(self.MINT_PAIR)} == {tuple(pair) for pair in live_pairs}, \
-            "fixture expectation: the mint couple is the ONE live collision"
+        assert not live_pairs, (
+            f"the retirement pruned the mint rows; the live catalog must carry "
+            f"ZERO near-duplicate collisions now: {live_pairs}")
+
+
+class TestRetiredCatalogLaw:
+    """(phlix-plugins-007 / S-registry-05) Retirement as data: the owner's
+    phantom-mint ruling ships in scripts/admission-allowlist.json .retired
+    (the SSOT) and mirrors into the shipped gate (RETIRED_NAMES arm) and the
+    updater's prune leg. The live catalog carries NO bare rows even though the
+    bare repo still carries the discovery topic (live-verified 2026-12-04 —
+    README 'Phantom Mint duplicate' records the raw list); convergence no
+    longer waits on topic loss. plugins.schema.json's optional `retired`
+    boolean is a vocabulary marker for forked/transitional catalogs only.
+    Together with the expired near-duplicate exemption, a hand-re-add is
+    refused in CI and the next bot run prunes it back."""
+
+    BARE = "phlix-plugin-phantom-mint"
+    THEME = "phlix-plugin-phantom-mint-theme"
+    RE_RETIRED_DEF = re.compile(r"def RETIRED_NAMES: (\[.*?\]);", re.DOTALL)
+    # The REAL pruned rows (release/dev ref equality is honest on a
+    # single-commit repo) — mutants re-add these exact bytes.
+    BARE_RELEASE = {
+        "name": "phlix-plugin-phantom-mint", "title": "Phantom Mint",
+        "type": "ui-theme",
+        "repo": "https://github.com/detain/phlix-plugin-phantom-mint",
+        "ref": "69994d797883972fba360705ac875a0b28829e85",
+        "artifactSha256": "bea38f30733105b6eddac4a8ccab6d76a0bbcbef713d0dc589b635630deb5f91",
+        "version": "1.0.0", "minServerVersion": "0.44.0",
+        "verified": False, "deprecated": False, "yanked": False,
+        "author": "detain",
+        "tags": ["midnight", "mint-theme", "mit-license", "phantom-mint", "php8"],
+    }
+    BARE_DEV = {
+        "name": "phlix-plugin-phantom-mint", "title": "Phantom Mint",
+        "type": "ui-theme",
+        "repo": "https://github.com/detain/phlix-plugin-phantom-mint",
+        "ref": "69994d797883972fba360705ac875a0b28829e85",
+        "artifactSha256": "bea38f30733105b6eddac4a8ccab6d76a0bbcbef713d0dc589b635630deb5f91",
+        "version": "dev", "channel": "dev", "minServerVersion": "0.44.0",
+        "verified": False, "deprecated": False, "yanked": False,
+        "author": "detain",
+        "tags": ["midnight", "mint-theme", "mit-license", "phantom-mint", "php8"],
+    }
+
+    @staticmethod
+    def _catalog(plugins):
+        """Canonical order per the gate's sort law (name asc, dev last within
+        name, version tie-break) so the ordering arm never pre-empts the
+        retired arm under test."""
+        return {"schemaVersion": 2,
+                "name": "Phlix Plugin Catalog (retired-name law probes)",
+                "plugins": sorted(
+                    plugins,
+                    key=lambda e: (e["name"], e["version"] == "dev", e["version"]))}
+
+    @classmethod
+    def _write(cls, tmp_path, plugins):
+        path = tmp_path / "plugins.json"
+        path.write_text(json.dumps(cls._catalog(plugins)))
+        return path
+
+    def _gate_variant(self, repo_root, tmp_path, *, near_dup=None, retired=None):
+        """Copy of the shipped gate with the named view(s) rewritten (the
+        reeve/listed teeth pattern of TestNearDuplicateGateLaw)."""
+        gate_text = (repo_root / "scripts/catalog-gate.jq").read_text()
+        if near_dup is not None:
+            gate_text = re.sub(
+                r"def NEAR_DUP_ALLOWLIST: \[.*?\];",
+                "def NEAR_DUP_ALLOWLIST: " + json.dumps(near_dup) + ";",
+                gate_text, count=1, flags=re.DOTALL)
+        if retired is not None:
+            gate_text = self.RE_RETIRED_DEF.sub(
+                "def RETIRED_NAMES: " + json.dumps(retired) + ";",
+                gate_text, count=1)
+        gate = tmp_path / "scripts" / "catalog-gate.jq"
+        gate.parent.mkdir(parents=True, exist_ok=True)
+        gate.write_text(gate_text)
+        return gate
+
+    def test_retired_rows_absent_from_live_catalog(self, repo_root):
+        plugins = json.loads((repo_root / "plugins.json").read_text())["plugins"]
+        assert [e for e in plugins if e["name"] == self.BARE] == []
+        admission = json.loads(
+            (repo_root / "scripts/admission-allowlist.json").read_text())
+        assert admission["retired"] == [self.BARE]
+        assert self.BARE not in admission["admit"]
+        assert self.THEME in admission["admit"]
+        assert admission["admit"] == sorted(admission["admit"])
+        assert len(admission["admit"]) == 20
+
+    def test_retired_name_views_cannot_drift(self, repo_root):
+        """The shipped gate view and the owner ledger are the SAME retired set
+        (mirror law of the near-duplicate lockstep) — non-vacuous: it really
+        carries the phantom-mint identity."""
+        gate_text = (repo_root / "scripts/catalog-gate.jq").read_text()
+        match = self.RE_RETIRED_DEF.search(gate_text)
+        assert match is not None, "RETIRED_NAMES def not found in the shipped gate"
+        gate_names = json.loads(match.group(1))
+        admission = json.loads(
+            (repo_root / "scripts/admission-allowlist.json").read_text())
+        assert set(gate_names) == set(admission["retired"]), (
+            f"gate retired view {gate_names} drifted from the ledger "
+            f"{admission['retired']}")
+        assert self.BARE in gate_names, \
+            "non-vacuity: the retired mint identity is in the gate view"
+
+    def test_gate_retired_bare_reinsertion_alone_is_refused(self, repo_root, tmp_path):
+        """The retired arm convicts on its OWN: a shape-valid bare row (the
+        real pruned bytes) with no -theme twin present — no near-duplicate
+        couple exists, so only the retired law can speak."""
+        path = self._write(tmp_path, [
+            _gate_neg_entry("phlix-plugin-alpha", "1.0.0"), self.BARE_RELEASE])
+        result = TestCatalogGateNegative._run_gate(repo_root, path)
+        assert result.returncode != 0, (
+            f"a retired identity must never occupy plugins.json: stdout={result.stdout!r}")
+        assert "retired name(s) present" in result.stderr, result.stderr
+        assert self.BARE in result.stderr, result.stderr
+        assert "phlix-plugin-alpha" not in result.stderr.split("RETIRED_NAMES")[-1], \
+            "the refusal must name only the retired identity"
+
+    def test_gate_retired_pair_reinsertion_refused_by_the_expired_couple(self, repo_root, tmp_path):
+        """Full bot-shape re-add (bare release+dev + theme twin, canonically
+        ordered): refused — the expired near-duplicate ledger convicts at the
+        earlier arm, and the retired arm stands behind it (assertion tolerant
+        to WHICH law speaks first; the couple must be named)."""
+        path = self._write(tmp_path, [
+            _gate_neg_entry("phlix-plugin-alpha", "1.0.0"),
+            self.BARE_RELEASE, self.BARE_DEV,
+            _gate_neg_entry(self.THEME, "1.0.0"),
+        ])
+        result = TestCatalogGateNegative._run_gate(repo_root, path)
+        assert result.returncode != 0, (
+            f"the re-added mint neighborhood must be refused: {result.stdout!r}")
+        assert "near-duplicate" in result.stderr \
+            or "retired name(s) present" in result.stderr, result.stderr
+        assert self.BARE in result.stderr, result.stderr
+
+    def test_gate_retired_survivor_control_is_green(self, repo_root, tmp_path):
+        """The canonical-order control: the SURVIVOR identity ships — the
+        retired law must convict the dead name only, never its twin."""
+        path = self._write(tmp_path, [
+            _gate_neg_entry("phlix-plugin-alpha", "1.0.0"),
+            _gate_neg_entry(self.THEME, "1.0.0"),
+        ])
+        result = TestCatalogGateNegative._run_gate(repo_root, path)
+        assert result.returncode == 0, (
+            f"survivor control (exit {result.returncode}): {result.stderr}")
+        assert "OK: 2 entries" in result.stdout, result.stdout
+
+    def test_retired_teeth_view_membership_is_the_convicting_input(self, repo_root, tmp_path):
+        """Both directions against tmp gate copies: an EMPTYED retired view
+        lets the bare row through (the def, not ordering, is what refuses it);
+        an unrelated name in the view convicts THAT name instead — the arm
+        reads the list, it is not keyed to phantom-mint."""
+        self._gate_variant(repo_root, tmp_path, retired=[])
+        path = self._write(tmp_path, [
+            _gate_neg_entry("phlix-plugin-alpha", "1.0.0"), self.BARE_RELEASE])
+        result = TestCatalogGateNegative._run_gate(tmp_path, path)
+        assert result.returncode == 0, (
+            f"emptying the retired view must admit the row back (the list is "
+            f"the law): {result.stderr}")
+        reeve = self._gate_variant(
+            repo_root, tmp_path / "b", retired=["phlix-plugin-alpha"])
+        assert 'def RETIRED_NAMES: ["phlix-plugin-alpha"];' in reeve.read_text(), \
+            "def rewrite did not take"
+        path2 = self._write(tmp_path / "b", [
+            _gate_neg_entry("phlix-plugin-alpha", "1.0.0"),
+            _gate_neg_entry(self.THEME, "1.0.0"),
+        ])
+        result2 = TestCatalogGateNegative._run_gate(tmp_path / "b", path2)
+        assert result2.returncode != 0 and "phlix-plugin-alpha" in result2.stderr \
+            and self.BARE not in result2.stderr, (
+            f"the arm must convict exactly the listed name: {result2.stderr!r}")
+
+    def test_retired_mint_pair_ships_only_when_ruled_in_both_views(self, repo_root, tmp_path):
+        """The re-admission path documented as teeth: the couple was only ever
+        shippable while NEAR_DUP_ALLOWLIST LISTED it and the retired view did
+        NOT; restoring both views greens the same fixture. A future owner
+        ruling must edit both files (and .admit) — a one-sided restore still
+        convicts (pinned by the shipped-gate refusal above)."""
+        variant_dir = tmp_path / "v"
+        self._gate_variant(repo_root, variant_dir,
+                           near_dup=[[self.BARE, self.THEME]], retired=[])
+        path = self._write(variant_dir, [
+            _gate_neg_entry("phlix-plugin-alpha", "1.0.0"),
+            self.BARE_RELEASE,
+            _gate_neg_entry(self.THEME, "1.0.0"),
+        ])
+        result = TestCatalogGateNegative._run_gate(variant_dir, path)
+        assert result.returncode == 0, (
+            f"both-views-restored must ship the historical exemption: {result.stderr}")
+        assert "OK: 3 entries" in result.stdout, result.stdout
+
+    def test_schema_retired_keyword_accepted(self, repo_root, schema_json):
+        """Vocabulary shipped: the per-entry optional `retired` boolean
+        validates (forked/transitional catalogs); a non-boolean retires RED —
+        the marker is typed, not free text. The OFFICIAL catalog still carries
+        zero retired entries (live rows above; the gate arm refuses presence)."""
+        schema = schema_json  # conftest parses the schema file
+        doc = lambda e: {"schemaVersion": 2, "name": "retired-keyword probe",
+                         "plugins": [e]}
+        entry = dict(self.BARE_RELEASE)
+        entry["retired"] = True
+        jsonschema.validate(doc(entry), schema)  # marker accepted
+        bad = dict(self.BARE_RELEASE)
+        bad["retired"] = "yes"
+        with pytest.raises(jsonschema.ValidationError):
+            jsonschema.validate(doc(bad), schema)
+        live = json.loads((repo_root / "plugins.json").read_text())["plugins"]
+        assert all("retired" not in e for e in live), \
+            "the official catalog carries no retired entries — tombstoning is " \
+            "not a substitute for removal"

@@ -99,7 +99,8 @@ jobs:
           //      then gate them through the admission allowlist
           //      (scripts/admission-allowlist.json): only .admit names (minus
           //      .retired) are fetched and merged; unlisted discoveries are routed
-          //      to pending admission PRs, never into the catalog directly
+          //      to pending admission PRs, never into the catalog directly; .retired
+          //      names additionally have any existing catalog rows pruned (S-registry-05)
           //   B. Per-repo fetch: default branch + topics -> head sha -> dev tarball +
           //      manifest; git tags -> latest semver tag -> tagged tarball + manifest
           //   C. Merge into the catalog. Each plugin repo contributes up to TWO entries
@@ -273,7 +274,8 @@ jobs:
            *   admit   — names the updater may fetch and merge into plugins.json
            *   pending — names already queued for admission review (PR open, no new
            *               proposal needed)
-           * retired — explicitly declined names: never admitted, never re-queued
+           * retired — explicitly declined names: never admitted, never re-queued,
+           *           and their existing plugins.json rows are pruned at write-back
            * Fail closed: a missing file, unparseable JSON, or a malformed list
            * shape aborts the run — falling back to topic-only admission would
            * re-open the exact hole. An absent list key defaults to empty (an
@@ -735,7 +737,9 @@ jobs:
           // routed to pending admission PRs at job end — never into the catalog.
           // Names already in .pending are queued proposals (no new PR). $repos stays
           // the raw discovery list so the undiscovered/stale-pin accounting at job end
-          // still sees everything the topic search returned.
+          // still sees everything the topic search returned. .retired names are also
+          // PRUNED from plugins.json at write-back (see 'Retirement prune',
+          // S-registry-05) — a retired identity never ages in place as a row.
           // ---------------------------------------------------------------------------
           $allow = loadAdmissionLists();
           $admitted = [];
@@ -1295,6 +1299,41 @@ jobs:
               $plugins['plugins'] = $kept;
           }
 
+          // ---------------------------------------------------------------------------
+          // Retirement prune (S-registry-05 / phlix-plugins-007): .retired is the
+          // retirement ledger, so a retired identity must not AGE IN PLACE as an
+          // installable catalog row (the bare phlix-plugin-phantom-mint beside its
+          // canonical -theme twin is exactly the neighborhood shape the near-duplicate
+          // gate refuses for NEW pairs, and that gate's old phantom-mint exemption
+          // expired with this change). After merges/removals, every entry whose name
+          // is retired is dropped — discovered or not: the discovery SKIP alone cannot
+          // remove rows for a name that never re-enters the merge. This is the ONE
+          // lawful path by which the bot prunes plugins.json, and it fires ONLY for
+          // allowlisted-retired names. A hand-re-add without an allowlist edit is
+          // refused downstream by scripts/catalog-gate.jq (RETIRED_NAMES arm +
+          // expired NEAR_DUP_ALLOWLIST), which re-gates before every push.
+          // ---------------------------------------------------------------------------
+          $prunedRetired = [];
+          if ($allow['retired'] !== []) {
+              $pruneKept = [];
+              foreach ($plugins['plugins'] as $entry) {
+                  $entryName = is_array($entry) ? ($entry['name'] ?? null) : null;
+                  if (is_string($entryName) && in_array($entryName, $allow['retired'], true)) {
+                      $prunedRetired[$entryName] = true;
+                      continue;
+                  }
+                  $pruneKept[] = $entry;
+              }
+              if ($prunedRetired !== []) {
+                  $plugins['plugins'] = $pruneKept;
+                  $changed = true;
+                  foreach (array_keys($prunedRetired) as $prunedName) {
+                      echo 'PRUNE ' . $prunedName . ": retired by admission allowlist — catalog row(s) removed\n";
+                      $changedPlugins[] = (string) $prunedName;
+                  }
+              }
+          }
+
           // Loud retention accounting (seceng M-PHLIX-PLUGINS-11): entries of plugins
           // absent from discovery are NEVER touched — the header contract stands — but
           // keeping them silently let a vanished/renamed repo rot in the catalog
@@ -1330,7 +1369,7 @@ jobs:
           if ($queued !== []) {
               $admissionSummary = getenv('GITHUB_STEP_SUMMARY');
               if (is_string($admissionSummary) && $admissionSummary !== '') {
-                  $admissionMd = "## Admission queue\n\nDiscovered but not on the admission allowlist — one admission PR is proposed per name (merging it only queues the name; moving it into `.admit` admits it to the catalog at the default-deny verified:false state, moving it into `.retired` declines it permanently):\n\n";
+                  $admissionMd = "## Admission queue\n\nDiscovered but not on the admission allowlist — one admission PR is proposed per name (merging it only queues the name; moving it into `.admit` admits it to the catalog at the default-deny verified:false state, moving it into `.retired` declines it permanently and prunes any catalog rows it still holds):\n\n";
                   foreach ($queued as $queueName) {
                       if (is_string($queueName) && preg_match(PLUGIN_NAME_RE, $queueName)) {
                           $admissionMd .= '- `' . $queueName . "`\n";

@@ -668,49 +668,6 @@
       ]
     },
     {
-      "name": "phlix-plugin-phantom-mint",
-      "title": "Phantom Mint",
-      "type": "ui-theme",
-      "repo": "https://github.com/detain/phlix-plugin-phantom-mint",
-      "ref": "69994d797883972fba360705ac875a0b28829e85",
-      "artifactSha256": "bea38f30733105b6eddac4a8ccab6d76a0bbcbef713d0dc589b635630deb5f91",
-      "version": "1.0.0",
-      "minServerVersion": "0.44.0",
-      "verified": false,
-      "deprecated": false,
-      "yanked": false,
-      "author": "detain",
-      "tags": [
-        "midnight",
-        "mint-theme",
-        "mit-license",
-        "phantom-mint",
-        "php8"
-      ]
-    },
-    {
-      "name": "phlix-plugin-phantom-mint",
-      "title": "Phantom Mint",
-      "type": "ui-theme",
-      "repo": "https://github.com/detain/phlix-plugin-phantom-mint",
-      "ref": "69994d797883972fba360705ac875a0b28829e85",
-      "artifactSha256": "bea38f30733105b6eddac4a8ccab6d76a0bbcbef713d0dc589b635630deb5f91",
-      "version": "dev",
-      "channel": "dev",
-      "minServerVersion": "0.44.0",
-      "verified": false,
-      "deprecated": false,
-      "yanked": false,
-      "author": "detain",
-      "tags": [
-        "midnight",
-        "mint-theme",
-        "mit-license",
-        "phantom-mint",
-        "php8"
-      ]
-    },
-    {
       "name": "phlix-plugin-phantom-mint-theme",
       "title": "Phantom Mint Theme",
       "type": "ui-theme",

@@ -47,9 +47,15 @@
 #     DISTINCT-NAME couple, so unrelated sibling suffixes (trakt2 vs trakt3)
 #     never collide; the law makes every new neighborhood an owner decision
 #     instead of a silently accepted catalog shape (review phlix-plugins-019;
-#     the owner-acknowledged phantom-mint pair is the one allowlisted
-#     exception, mirrored in scripts/admission-allowlist.json .near_duplicate).
+#     owner-ruled exemptions live in NEAR_DUP_ALLOWLIST below and are mirrored
+#     in scripts/admission-allowlist.json .near_duplicate — the ledger is empty
+#     today because the phantom-mint retirement pruned its pair, S-registry-05).
 #     S-registry-17.
+#   * an entry carries the name of an OWNER-RETIRED identity (RETIRED_NAMES
+#     below, mirroring scripts/admission-allowlist.json .retired) — retirement
+#     is data, so a retired plugin must never occupy plugins.json: the updater
+#     prunes its rows, and this arm refuses hand-re-adds that skip the
+#     allowlist edit (S-registry-05 / phlix-plugins-007).
 #
 # The ajv JSON-Schema step remains the authoritative FULL-schema check; this
 # mirror exists so the PHP-first updater can gate without pulling a Node
@@ -78,13 +84,25 @@ def NAME_BASENAME_OVERRIDES: [];
 # near-duplicate is therefore a decision, never an accident: admitting one
 # requires an entry here AND the mirrored entry in scripts/admission-allowlist
 # .near_duplicate (test_admission_near_duplicate_pairs_are_ruled pins the two
-# views cannot drift). One exception today, per the 2026-11-12 owner ruling:
-# the bare 'phlix-plugin-phantom-mint' is retired in favor of
-# 'phlix-plugin-phantom-mint-theme' and stays in the catalog only while its
-# repo is still discovered (see README 'Phantom Mint duplicate').
-def NEAR_DUP_ALLOWLIST: [
-  ["phlix-plugin-phantom-mint", "phlix-plugin-phantom-mint-theme"]
-];
+# views cannot drift). The list is EMPTY today: the one historical exemption —
+# the bare 'phlix-plugin-phantom-mint' beside 'phlix-plugin-phantom-mint-theme'
+# (owner ruling 2026-11-12) — expired when S-registry-05 retired the bare name
+# and pruned its rows; the pair now convicts under BOTH the near-duplicate arm
+# and the retired-name arm below. Re-admitting the bare identity would require
+# a fresh owner ruling restoring this exemption AND dropping it from
+# RETIRED_NAMES / .retired — retirement is the standing decision, not the pair.
+def NEAR_DUP_ALLOWLIST: [];
+# Owner-RETIRED plugin names (phlix-plugins-007 / S-registry-05): the catalog
+# mirror of scripts/admission-allowlist.json .retired (the SSOT; a pin test
+# refuses drift between the views). Membership is a string-array index over a
+# BOUND name ($nm), never a bare index(.): inside `X | index(.)` the argument
+# evaluates against X itself, so the self-match would convict every name (caught
+# by the first live run of this arm). Do not list rows as objects either —
+# jq's map-key sort of object values is the NEAR_DUP_ALLOWLIST trap this rule
+# also dodges; retired entries are names, not pairs. The updater's retirement
+# prune removes these rows every run; an entry reappearing here means a
+# hand-edit bypassed both.
+def RETIRED_NAMES: ["phlix-plugin-phantom-mint"];
 # Repo basename; the optional trailing slash is stripped BEFORE capture so a
 # "repo/" form (legal under REPO_RE) can never capture null and slip past.
 def repo_basename: sub("/$"; "") | capture("/(?<b>[^/]+)$").b;
@@ -143,6 +161,7 @@ def repo_basename: sub("/$"; "") | capture("/(?<b>[^/]+)$").b;
   ]) as $nearPairs
 | ($nearPairs | map(select(. as $pair
     | ((NEAR_DUP_ALLOWLIST | map(sort) | any(. == ($pair | sort))) | not)))) as $unlistedNear
+| ([ ($p | map(.name) | unique)[] as $nm | select(RETIRED_NAMES | index($nm)) | $nm ]) as $retiredPresent
 | if $p != $sorted then
     "ERROR: plugins.json is not sorted canonically (name asc, dev last within name; version tie-break).\n  got:  \($pairs | tostring)\n  want: " + (($sorted | map([.name, .version])) | tostring)
     | halt_error(1)
@@ -162,6 +181,10 @@ def repo_basename: sub("/$"; "") | capture("/(?<b>[^/]+)$").b;
     "ERROR: near-duplicate name pair(s) — one name is a PREFIX of the other or the two collide after '-'/'_' hyphen-fold; every pair needs an owner-ruled NEAR_DUP_ALLOWLIST entry (mirrored in scripts/admission-allowlist.json .near_duplicate): "
     + ($unlistedNear | map(join(" <-> ")) | join(", "))
     | halt_error(1)
+  elif ($retiredPresent | length) > 0 then
+    "ERROR: retired name(s) present in the catalog — an owner-retired identity must not occupy plugins.json (retirement lives in scripts/admission-allowlist.json .retired; the updater prunes its rows, this arm refuses hand-re-adds; RETIRED_NAMES mirrors that list): "
+    + ($retiredPresent | join(", "))
+    | halt_error(1)
   else
-    "OK: \($pairs | length) entries — valid JSON, canonical order (name, dev-last within name, version tie-break), schema-shape mirror clean (incl. dev-never-verified and channel consistency), no duplicate (name, version) pairs, name matches repo basename (NAME_BASENAME_OVERRIDES consulted), no name exceeds the two-entry cap (one release + one dev), (name, channel) pairs are unique, and no unallowlisted near-duplicate (prefix-containment or hyphen-fold) name pair."
+    "OK: \($pairs | length) entries — valid JSON, canonical order (name, dev-last within name, version tie-break), schema-shape mirror clean (incl. dev-never-verified and channel consistency), no duplicate (name, version) pairs, name matches repo basename (NAME_BASENAME_OVERRIDES consulted), no name exceeds the two-entry cap (one release + one dev), (name, channel) pairs are unique, no unallowlisted near-duplicate (prefix-containment or hyphen-fold) name pair, and no entry under an owner-retired name."
   end
