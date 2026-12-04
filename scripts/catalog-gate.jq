@@ -61,11 +61,28 @@
 #     is data, so a retired plugin must never occupy plugins.json: the updater
 #     prunes its rows, and this arm refuses hand-re-adds that skip the
 #     allowlist edit (S-registry-05 / phlix-plugins-007).
+#   * the document or an entry violates a schema keyword the older mirror
+#     arms did not reach (S-registry-15 / phlix-plugins-015, full schema
+#     parity): the top level must carry schemaVersion as the number 2 (schema
+#     const), a non-empty string name (required + minLength 1), string
+#     description/homepage when present, and NO key outside TOP_KEYS
+#     (additionalProperties false); an entry must carry maxServerVersion as a
+#     SEMVER-matching string when present, booleans for verified/deprecated/
+#     yanked/retired when present, strings for summary/description/
+#     deprecationMessage/author when present, and NO key outside ENTRY_KEYS
+#     (the entry-level additionalProperties law). TOP_KEYS/ENTRY_KEYS mirror
+#     plugins.schema.json's property lists and the schema_parity family in
+#     tests/test_catalog.py enumerates the schema↔gate keyword diff, so a
+#     schema keyword can never gain a live ajv law without this mirror.
 #
 # The ajv JSON-Schema step remains the authoritative FULL-schema check; this
 # mirror exists so the PHP-first updater can gate without pulling a Node
-# toolchain into its job. Keep both in sync when the schema contract moves
-# (tests/test_catalog.py runs this file against the live catalog as a tripwire).
+# toolchain into its job. Since S-registry-15 the mirror carries full
+# STRUCTURAL parity with the schema (both levels closed, every type/pattern/
+# const keyword enforced); the ajv leg additionally checks the format
+# annotations, which this file deliberately does not re-implement. Keep both
+# in sync when the schema contract moves (tests/test_catalog.py runs this file
+# against the live catalog as a tripwire).
 #
 # SEMVER below is bound BYTE-FOR-BYTE to plugins.schema.json
 # $defs.plugin.properties.minServerVersion.pattern (S-registry-08 /
@@ -115,15 +132,55 @@ def NEAR_DUP_ALLOWLIST: [];
 # prune removes these rows every run; an entry reappearing here means a
 # hand-edit bypassed both.
 def RETIRED_NAMES: ["phlix-plugin-phantom-mint"];
+# Schema-parity known-key sets (phlix-plugins-015 / S-registry-15): the mirror
+# of plugins.schema.json's additionalProperties:false law at BOTH levels.
+# These lists must equal the schema's property lists exactly — the
+# schema_parity family in tests/test_catalog.py parses these defs and refuses
+# any diff against the committed schema, so widening or narrowing the schema
+# forces the gate mirror to move in the same wave.
+def TOP_KEYS: ["schemaVersion", "name", "description", "homepage", "plugins"];
+def ENTRY_KEYS: [
+  "name", "title", "type", "summary", "description", "repo", "ref",
+  "artifactSha256", "version", "channel", "minServerVersion",
+  "maxServerVersion", "verified", "deprecated", "yanked",
+  "deprecationMessage", "author", "tags", "retired"
+];
+# Optional-field type laws: enforced only where the key is PRESENT (absent
+# optional fields are schema-legal); the required-field absence law is carried
+# by the badstr arms, which reject a null read of a required key.
+def strfield($k): (has($k) and ((getpath([$k]) | type) != "string"));
+def boolfield($k): (has($k) and ((getpath([$k]) | type) != "boolean"));
 # Repo basename; the optional trailing slash is stripped BEFORE capture so a
 # "repo/" form (legal under REPO_RE) can never capture null and slip past.
 def repo_basename: sub("/$"; "") | capture("/(?<b>[^/]+)$").b;
 
-.plugins as $p
+. as $doc
+| ($doc.plugins) as $p
 | if ($p | type) != "array" then
     "REFUSE: plugins.json has no .plugins array — refusing vacuous gate pass" | halt_error(1)
   elif ($p | length) == 0 then
     "REFUSE: plugins array is empty — refusing vacuous gate pass" | halt_error(1)
+  else . end
+# Top-level document arms (S-registry-15). The two vacuous-pass arms above
+# stay FIRST on purpose: they are the named refusals the empty/non-array
+# negative tests attribute to, and a payload whose .plugins is missing or
+# empty must keep blaming the vacuity law, not a later parity arm.
+| if ($doc | type) != "object" then
+    "REFUSE: plugins.json top level is not an object — refusing vacuous gate pass" | halt_error(1)
+  elif ($doc.schemaVersion) != 2 then
+    "REFUSE: top-level schemaVersion must be the number 2 (plugins.schema.json const): "
+    + ($doc.schemaVersion | tostring)
+    | halt_error(1)
+  elif ((($doc | has("name") | not)) or (($doc.name | type) != "string") or ($doc.name == "")) then
+    "REFUSE: top-level name must be a non-empty string (plugins.schema.json required + minLength 1)"
+    | halt_error(1)
+  elif (((($doc | keys) - TOP_KEYS) | length) > 0) then
+    "REFUSE: unexpected top-level key(s) — plugins.schema.json closes the catalog document (additionalProperties false; TOP_KEYS mirrors its property list): "
+    + ((($doc | keys) - TOP_KEYS) | join(", "))
+    | halt_error(1)
+  elif (($doc | strfield("description")) or ($doc | strfield("homepage"))) then
+    "REFUSE: top-level description/homepage must be strings when present (plugins.schema.json type)"
+    | halt_error(1)
   else . end
 | ($p | map(select(
     badstr("name"; NAME_RE)
@@ -142,6 +199,17 @@ def repo_basename: sub("/$"; "") | capture("/(?<b>[^/]+)$").b;
           or ((.tags | length) > TAG_MAX)
           or (([.tags[] | (type == "string" and test(TAG_RE))] | all) | not)
         ))
+    # S-registry-15 entry-parity arms (phlix-plugins-015): every remaining
+    # schema keyword the historical shape clause did not reach. maxServer
+    # Version reuses the SEMVER authority (byte-equal to minServerVersion per
+    # the schema, pinned by the semver_parity family — S-registry-08 owns
+    # that def; nothing here moves it). The boolean/string clauses enforce the
+    # schema's type law ONLY where the key is present; the keys-minus-
+    # ENTRY_KEYS clause is the entry-level additionalProperties:false law.
+    or (has("maxServerVersion") and badstr("maxServerVersion"; SEMVER))
+    or (boolfield("verified") or boolfield("deprecated") or boolfield("yanked") or boolfield("retired"))
+    or (strfield("summary") or strfield("description") or strfield("deprecationMessage") or strfield("author"))
+    or (((keys - ENTRY_KEYS) | length) > 0)
   ))) as $bad
 | if ($bad | length) > 0 then
     "REFUSE: " + (($bad | length) | tostring) + " malformed entry(ies): "
@@ -198,5 +266,5 @@ def repo_basename: sub("/$"; "") | capture("/(?<b>[^/]+)$").b;
     + ($retiredPresent | join(", "))
     | halt_error(1)
   else
-    "OK: \($pairs | length) entries — valid JSON, canonical order (name, dev-last within name, version tie-break), schema-shape mirror clean (incl. dev-never-verified and channel consistency), no duplicate (name, version) pairs, name matches repo basename (NAME_BASENAME_OVERRIDES consulted), no name exceeds the two-entry cap (one release + one dev), (name, channel) pairs are unique, no unallowlisted near-duplicate (prefix-containment or hyphen-fold) name pair, and no entry under an owner-retired name."
+    "OK: \($pairs | length) entries — valid JSON, canonical order (name, dev-last within name, version tie-break), full schema-parity shape mirror clean at both levels (top-level schemaVersion/name/closed keys, entry types/patterns/known keys incl. maxServerVersion and the boolean flags, dev-never-verified, channel consistency), no duplicate (name, version) pairs, name matches repo basename (NAME_BASENAME_OVERRIDES consulted), no name exceeds the two-entry cap (one release + one dev), (name, channel) pairs are unique, no unallowlisted near-duplicate (prefix-containment or hyphen-fold) name pair, and no entry under an owner-retired name."
   end

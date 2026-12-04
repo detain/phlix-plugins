@@ -4286,3 +4286,219 @@ class TestRefusalVocabulary:
         assert r.returncode != 0
         assert r.stderr.startswith("REFUSE: "), r.stderr
         assert "plugins array is empty" in r.stderr
+
+
+# ---------------------------------------------------------------------------
+# S-registry-15 / phlix-plugins-015: full schema-parity mirror.
+#
+# scripts/catalog-gate.jq must now refuse everything plugins.schema.json
+# refuses, at BOTH levels of the catalog document — not just the entry shapes
+# the original gate covered. Two faces of that law:
+#
+#   1. An INVENTORY PIN: the gate's TOP_KEYS/ENTRY_KEYS mirror lists and its
+#      enforced-field literals are diffed against the committed schema itself.
+#      If either side ever moves alone the test names the drift — a keyword
+#      the schema gained and the gate forgot is exactly how this mirror went
+#      stale before (maxServerVersion, the boolean flags, top-level closedness).
+#   2. MUTATION PROBES run through BOTH authorities from one shared base:
+#      jsonschema proves the mutation is actually illegal under the committed
+#      schema, and plain jq (the exact workflow-pinned command line) proves
+#      the gate refuses it AT THE RIGHT ARM. A schema-leg-only pass would be
+#      ajv theater; a gate-leg-only pass would be strictness the authority
+#      never asked for.
+#
+# The SEMVER def and the semver_parity family belong to S-registry-08 — this
+# family reads that arm's output but never restates its grammar.
+# ---------------------------------------------------------------------------
+
+
+def _parity_set_top(**overrides):
+    """Whole-catalog mutation: set top-level keys on the synthetic base."""
+    def mutate(doc):
+        return {**doc, **overrides}
+    return mutate
+
+
+def _parity_drop_top(*keys):
+    """Whole-catalog mutation: drop top-level keys from the synthetic base."""
+    def mutate(doc):
+        return {k: v for k, v in doc.items() if k not in keys}
+    return mutate
+
+
+def _parity_plugins_empty():
+    """Whole-catalog mutation: empty the plugins array (the minItems mirror)."""
+    def mutate(doc):
+        return {**doc, "plugins": []}
+    return mutate
+
+
+class TestSchemaGateParity:
+    """(S-registry-15) schema<->gate keyword parity: inventory diff pin,
+    double-authority mutation refusals, and a control proving both the live
+    plugins.json and the synthetic base satisfy BOTH authorities — so every
+    red below is the mutation's doing, never a broken harness."""
+
+    GATE = "scripts/catalog-gate.jq"
+
+    @staticmethod
+    def _gate_def_list(gate_text, def_name):
+        """Parse a `def NAME: [ ... ];` literal out of the gate script itself.
+        Reads what CI executes — never a hand-copied second mirror."""
+        m = re.search(rf"def {def_name}:\s*(\[.*?\]);", gate_text, re.DOTALL)
+        assert m, (
+            f"catalog-gate.jq no longer defines {def_name} — the schema-parity "
+            "inventory pin must be re-anchored to the new literal, not dropped")
+        return json.loads(m.group(1))
+
+    def test_schema_parity_keyword_inventory_pins_the_diff(self, repo_root, schema_json):
+        """Enumerate the schema<->gate keyword diff in BOTH directions at both
+        levels, assert the gate enforces every schema-declared boolean field,
+        every pattern-bearing field by name, and the const/minItems/closedness
+        laws it mirrors. This is the drift alarm: schema moves, gate follows —
+        or this test says exactly which keyword fell behind."""
+        gate_text = (repo_root / self.GATE).read_text()
+        top_props = set(schema_json["properties"])
+        entry_props = set(schema_json["$defs"]["plugin"]["properties"])
+        gate_top = set(self._gate_def_list(gate_text, "TOP_KEYS"))
+        gate_entry = set(self._gate_def_list(gate_text, "ENTRY_KEYS"))
+
+        assert top_props - gate_top == set(), (
+            "gate TOP_KEYS is missing top-level schema properties "
+            f"(drift): {sorted(top_props - gate_top)}")
+        assert gate_top - top_props == set(), (
+            f"gate TOP_KEYS carries keys the schema does not admit: {sorted(gate_top - top_props)}")
+        assert entry_props - gate_entry == set(), (
+            "gate ENTRY_KEYS is missing entry schema properties "
+            f"(drift): {sorted(entry_props - gate_entry)}")
+        assert gate_entry - entry_props == set(), (
+            f"gate ENTRY_KEYS carries keys the schema does not admit: {sorted(gate_entry - entry_props)}")
+
+        # The mirror lists must at least COVER what the schema requires — a
+        # required key missing from a known-keys list makes the closedness
+        # arm refuse the very catalogs the schema demands.
+        assert set(schema_json["required"]) <= gate_top, (
+            f"schema-required top-level keys absent from TOP_KEYS: "
+            f"{sorted(set(schema_json['required']) - gate_top)}")
+        assert set(schema_json["$defs"]["plugin"]["required"]) <= gate_entry, (
+            f"schema-required entry keys absent from ENTRY_KEYS: "
+            f"{sorted(set(schema_json['$defs']['plugin']['required']) - gate_entry)}")
+
+        # Closedness is the PREMISE of the key-list mirror law. If the schema
+        # ever opens additionalProperties, TOP_KEYS/ENTRY_KEYS stop being
+        # exhaustive parity lists and this family must be REWORKED, not
+        # silently relaxed (ceiling-silence: the pin fails loud, the schema
+        # stays untouched here).
+        assert schema_json["additionalProperties"] is False, (
+            "plugins.schema.json opened top-level additionalProperties — the "
+            "gate's closed-key mirror is no longer equivalent; rework S-registry-15")
+        assert schema_json["$defs"]["plugin"]["additionalProperties"] is False, (
+            "plugins.schema.json opened entry-level additionalProperties — the "
+            "gate's ENTRY_KEYS mirror is no longer equivalent; rework S-registry-15")
+
+        # Every boolean-typed entry field must be enforced by the presence-
+        # gated boolfield arm (the schema's type law).
+        for field, spec in sorted(schema_json["$defs"]["plugin"]["properties"].items()):
+            if spec.get("type") == "boolean":
+                assert f'boolfield("{field}")' in gate_text, (
+                    f"schema declares entry field {field!r} boolean but the "
+                    "gate never type-checks it — drift")
+
+        # Every pattern-bearing entry field must be named in the gate's
+        # enforcement text (badstr/has arms).
+        for field in sorted(f for f, spec in schema_json["$defs"]["plugin"]["properties"].items()
+                            if "pattern" in spec):
+            assert f'"{field}"' in gate_text, (
+                f"schema constrains entry field {field!r} with a pattern but "
+                "the gate never mentions it — drift")
+
+        # maxServerVersion mirrors the STRICT semver authority grammar —
+        # pinned as the literal badstr call so a silent widening (e.g. a new
+        # loose regex) reddens here even though S-registry-08 owns the def.
+        assert 'badstr("maxServerVersion"; SEMVER)' in gate_text, (
+            "maxServerVersion no longer mirrors the SEMVER def — the gate "
+            "silently loosened past the schema's pattern")
+
+        # const and minItems mirrors, by the refusal text that owns them.
+        assert schema_json["properties"]["schemaVersion"]["const"] == 2
+        assert "schemaVersion must be the number 2" in gate_text, (
+            "schemaVersion const mirror arm is dead or renamed")
+        assert schema_json["properties"]["plugins"]["minItems"] == 1
+        assert "plugins array is empty" in gate_text, (
+            "minItems mirror (vacuous empty arm) is dead or renamed")
+
+    @pytest.mark.parametrize("mutate, expect", [
+        # --- entry-level schema keywords the pre-S-registry-15 gate never
+        # --- checked (the finding's core drift set) ---
+        pytest.param(_gate_neg_set_field(0, maxServerVersion="banana"),
+                     "malformed entry", id="maxServerVersion-banana"),
+        pytest.param(_gate_neg_set_field(0, maxServerVersion="1.0.0-01"),
+                     "malformed entry", id="maxServerVersion-leading-zero-prerelease"),
+        pytest.param(_gate_neg_set_field(0, deprecated="yes"),
+                     "malformed entry", id="deprecated-yes"),
+        pytest.param(_gate_neg_set_field(0, yanked=1),
+                     "malformed entry", id="yanked-integer"),
+        pytest.param(_gate_neg_set_field(0, verified="yes"),
+                     "malformed entry", id="verified-string"),
+        pytest.param(_gate_neg_set_field(1, retired="true"),
+                     "malformed entry", id="retired-string"),
+        pytest.param(_gate_neg_set_field(0, summary=7),
+                     "malformed entry", id="summary-integer"),
+        pytest.param(_gate_neg_set_field(0, author=["x"]),
+                     "malformed entry", id="author-array"),
+        pytest.param(_gate_neg_set_field(0, deprecationMessage={"a": 1}),
+                     "malformed entry", id="deprecationMessage-object"),
+        pytest.param(_gate_neg_set_field(0, unknownField="surprise"),
+                     "malformed entry", id="entry-unknown-key"),
+        # --- top-level document laws the gate did not enforce at all ---
+        pytest.param(_parity_set_top(vendor="evil"),
+                     "unexpected top-level key", id="extra-top-level-key"),
+        pytest.param(_parity_set_top(schemaVersion=3),
+                     "schemaVersion", id="wrong-schemaVersion-const-3"),
+        pytest.param(_parity_set_top(schemaVersion="2"),
+                     "schemaVersion", id="wrong-schemaVersion-string-two"),
+        pytest.param(_parity_drop_top("name"),
+                     "top-level name", id="missing-top-level-name"),
+        pytest.param(_parity_set_top(description=5),
+                     "description/homepage", id="top-description-integer"),
+        # --- minItems mirror: the schema's floor vs the gate's empty arm ---
+        pytest.param(_parity_plugins_empty(),
+                     "plugins array is empty", id="plugins-below-minItems"),
+    ])
+    def test_schema_parity_mutation_refused_by_both(self, repo_root, tmp_path, schema_json,
+                                                    mutate, expect):
+        """Each mutation is ILLEGAL under the committed schema (jsonschema
+        premise leg) AND refused BY THE GATE AT THE OWNING ARM (plain jq, rc
+        non-zero, stderr names the law). Acceptance mutations —
+        maxServerVersion:"banana", deprecated:"yes", a wrong schemaVersion, an
+        extra top-level key — each carry a named row here."""
+        doc = mutate(_gate_neg_catalog())
+        with pytest.raises(jsonschema.ValidationError):
+            jsonschema.validate(instance=doc, schema=schema_json)
+        path = tmp_path / "plugins.json"
+        path.write_text(json.dumps(doc))
+        result = TestCatalogGateNegative._run_gate(repo_root, path)
+        assert result.returncode != 0, (
+            "gate ACCEPTED a catalog the schema itself rejects — the mirror "
+            f"arm for {expect!r} is dead; stdout={result.stdout!r} "
+            f"stderr={result.stderr!r}")
+        assert expect in result.stderr, (
+            f"refused at the WRONG arm (expected {expect!r}): "
+            f"stderr={result.stderr!r}")
+
+    def test_schema_parity_control_clean_and_live_pass_both(self, repo_root, tmp_path,
+                                                            schema_json, plugins_json):
+        """Both authorities green on BOTH catalog shapes the law applies to:
+        the synthetic base (jsonschema + gate 'OK: 3 entries') and the LIVE
+        plugins.json (jsonschema + gate rc 0). Without this control the
+        refusals above could hide a broken baseline."""
+        base = _gate_neg_catalog()
+        jsonschema.validate(instance=base, schema=schema_json)
+        jsonschema.validate(instance=plugins_json, schema=schema_json)
+        path = tmp_path / "plugins.json"
+        path.write_text(json.dumps(base))
+        synthetic = TestCatalogGateNegative._run_gate(repo_root, path)
+        assert synthetic.returncode == 0, synthetic.stderr
+        assert "OK: 3 entries" in synthetic.stdout, synthetic.stdout
+        live = TestCatalogGateNegative._run_gate(repo_root, repo_root / "plugins.json")
+        assert live.returncode == 0, live.stderr
