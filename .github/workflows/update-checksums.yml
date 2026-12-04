@@ -624,8 +624,9 @@ jobs:
           function carryField(array $entriesWithName, string $field): ?string
           {
               // Curated text fields (summary/description) survive roll-forward the same
-              // way curated trust does; manifests carry no such fields, so without the carry
-              // a version bump would silently drop the curation.
+              // way curated trust does; their source of truth is the CATALOG — a tag
+              // manifest's summary only seeds an entry with nothing curated to carry —
+              // so without the carry a version bump would silently drop the curation.
               foreach ($entriesWithName as $entry) {
                   if (($entry['version'] ?? '') !== DEV_VERSION && isset($entry[$field]) && is_string($entry[$field])) return $entry[$field];
               }
@@ -1197,6 +1198,18 @@ jobs:
                           $entry['tags'] = $syncedTags;
                           $carriedSummary = carryField($oldEntries, 'summary');
                           $carriedDescription = carryField($oldEntries, 'description');
+                          if ($carriedSummary === null) {
+                              // Nothing curated to carry: a fresh release entry mints its
+                              // one-liner from the TAGGED manifest when upstream carries a
+                              // summary (phlix-plugins-020 — the shared manifest schema is
+                              // the source). Curated catalog text always wins over upstream
+                              // wording. The manifest is an untrusted boundary: the value
+                              // must be a sane single line — junk is dropped, never truncated.
+                              $manifestSummary = trim((string)($tagManifest['summary'] ?? ''));
+                              if ($manifestSummary !== '' && strlen($manifestSummary) <= 240 && strpbrk($manifestSummary, "\r\n") === false) {
+                                  $carriedSummary = $manifestSummary;
+                              }
+                          }
                           if ($carriedSummary !== null) $entry['summary'] = $carriedSummary;
                           if ($carriedDescription !== null) $entry['description'] = $carriedDescription;
 

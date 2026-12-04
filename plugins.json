@@ -125,7 +125,8 @@
         "oceanic",
         "php8",
         "teal"
-      ]
+      ],
+      "summary": "Crystalline teal theme on deep ocean-dark surfaces."
     },
     {
       "name": "phlix-plugin-arctic-jade-theme",
@@ -175,7 +176,8 @@
         "oceanic",
         "php8",
         "teal"
-      ]
+      ],
+      "summary": "Deep oceanic theme with teal accents."
     },
     {
       "name": "phlix-plugin-emerald-abyss-theme",
@@ -220,7 +222,8 @@
       "tags": [
         "metadata-provider",
         "php8"
-      ]
+      ],
+      "summary": "Reference metadata-provider plugin — the smallest working example."
     },
     {
       "name": "phlix-plugin-example",
@@ -265,7 +268,8 @@
         "theming",
         "token-overrides",
         "ui"
-      ]
+      ],
+      "summary": "Deep emerald theme with luminous jade accents."
     },
     {
       "name": "phlix-plugin-jade-theme",
@@ -474,7 +478,8 @@
         "theming",
         "ui",
         "web-theme"
-      ]
+      ],
+      "summary": "Near-black cool-green theme with bright teal accents."
     },
     {
       "name": "phlix-plugin-mystic-jade-theme",
@@ -526,7 +531,8 @@
         "orange-accent",
         "theming",
         "ui"
-      ]
+      ],
+      "summary": "Ember orange accents over deep obsidian backgrounds."
     },
     {
       "name": "phlix-plugin-obsidian-flame-theme",
@@ -692,7 +698,8 @@
         "teal",
         "theming",
         "ui-design"
-      ]
+      ],
+      "summary": "Deep-sea mint theme on the midnight base."
     },
     {
       "name": "phlix-plugin-phantom-mint-theme",
@@ -745,7 +752,8 @@
         "theming",
         "violet",
         "violet-theme"
-      ]
+      ],
+      "summary": "Violet accents over deep purple surfaces with ambient glow."
     },
     {
       "name": "phlix-plugin-phantom-violet-theme",
@@ -852,7 +860,8 @@
         "teal-theme",
         "twilight",
         "ui-design"
-      ]
+      ],
+      "summary": "Bioluminescent teal-cyan theme with deep purple undertones."
     },
     {
       "name": "phlix-plugin-spectral-dusk-theme",
@@ -953,7 +962,8 @@
         "user-interface",
         "void-bloom",
         "web-theme"
-      ]
+      ],
+      "summary": "Coral accents with film grain and glass surfaces."
     },
     {
       "name": "phlix-plugin-void-bloom-theme",
@@ -1008,7 +1018,8 @@
         "theming",
         "volcanic-ember",
         "web-development"
-      ]
+      ],
+      "summary": "Ember orange over deep volcanic blacks."
     },
     {
       "name": "phlix-plugin-volcanic-ember-theme",

@@ -393,14 +393,22 @@ class TestSpecificPlugins:
         for plugin in plugins:
             assert "author" in plugin, f"Plugin {plugin['name']} missing author"
 
-    def test_verified_plugins_have_summary(self, plugins):
-        """Verified (curated) plugins should have a summary. Auto-added un-verified
-        entries have none — the manifest carries no summary and curation happens
-        during human verification."""
+    def test_release_entries_have_summary(self, plugins):
+        """(phlix-plugins-020 — S-registry-18) The catalog UI renders one card per
+        release entry with its `summary` line, so a null summary is a permanently
+        blank card. The old verified-only framing was the defect: auto-added
+        release entries rendered blank forever because curation never had to
+        happen. The law now covers EVERY release entry (the `version != "dev"`
+        census the updater itself pins); dev rows stay exempt — they have no card
+        surface. Fresh first-ever releases either mint the summary from the
+        tagged manifest or land blank and block this gate until a human fills
+        the card — blank cards are a decision, not drift."""
         for plugin in plugins:
-            if not plugin.get("verified"):
+            if plugin.get("version") == "dev":
                 continue
-            assert "summary" in plugin, f"Plugin {plugin['name']} missing summary"
+            summary = plugin.get("summary")
+            assert isinstance(summary, str) and summary.strip() != "", \
+                f"release entry {plugin['name']}@{plugin['version']} has no summary (blank catalog card)"
 
     def test_verified_plugins_have_description(self, plugins):
         """Verified (curated) plugins should have a description. Auto-added
@@ -1910,6 +1918,141 @@ class TestWorkflowContract:
         assert md.startswith("## Stale pins\n"), f"step summary lacks the Stale pins section: {md!r}"
         assert f"`{frozen}`" in md and f"`{fresh} (release entry)`" in md
         assert uncataloged in md, "uncataloged skips should still be listed in the summary"
+
+    def _run_summary_sim(self, update_wf, tmp_path, repos, catalog):
+        """Run the extracted updater in sim mode over a synthetic catalog plus full
+        per-repo state (HEAD trio + optional tagged release state) and return the
+        written catalog's plugin list. Asserts rc 0; callers filter by version."""
+        php = shutil.which("php")
+        if php is None:  # pragma: no cover - ubuntu runners ship php; the updater itself requires it
+            pytest.skip("php binary unavailable in this venue")
+        script = tmp_path / "updater.php"
+        script.write_text(self._extract_updater_php(update_wf))
+        state = tmp_path / "state"
+        state.mkdir()
+        (state / "plugins.json").write_text(json.dumps(catalog))
+        names = []
+        for repo in repos:
+            name = repo["name"]
+            names.append(name)
+            (state / f"ref_{name}.txt").write_text("a" * 40 + "\n")
+            (state / f"sha256_{name}.txt").write_text("0" * 64 + "\n")
+            (state / f"topics_{name}.json").write_text('["sim"]\n')
+            (state / f"manifest_{name}.json").write_text(json.dumps({
+                "name": name, "type": "metadata-provider", "version": "9.9.9",
+                "phlix_min_server_version": "1.0.0",
+            }))
+            if repo.get("tagged_manifest") is not None:
+                (state / f"tagged_ref_{name}.txt").write_text("e" * 40 + "\n")
+                (state / f"tagged_sha256_{name}.txt").write_text("f" * 64 + "\n")
+                (state / f"tagged_name_{name}.txt").write_text(repo.get("tagged_name", "v0.0.0") + "\n")
+                (state / f"tagged_manifest_{name}.json").write_text(json.dumps(repo["tagged_manifest"]))
+        allow = tmp_path / "allowlist.json"
+        allow.write_text(json.dumps({"admit": names, "pending": [], "retired": []}))
+        summary = tmp_path / "step_summary.md"
+        summary.write_text("")
+        env = {
+            "PATH": "/usr/bin:/bin",
+            "PHLIX_STATE_DIR": str(state),
+            "PHLIX_SKIP_FETCH": "1",
+            "PHLIX_DISCOVERY_JSON": json.dumps(names),
+            "PHLIX_ADMISSION_ALLOWLIST": str(allow),
+            "GITHUB_WORKSPACE": str(tmp_path),
+            "GITHUB_OUTPUT": str(tmp_path / "gh_output"),
+            "GITHUB_STEP_SUMMARY": str(summary),
+        }
+        r = subprocess.run([php, str(script)], env=env, capture_output=True, text=True, timeout=60)
+        assert r.returncode == 0, f"updater sim failed (exit {r.returncode}): {r.stderr}\n{r.stdout}"
+        return json.loads((tmp_path / "plugins.json").read_text())["plugins"]
+
+    @staticmethod
+    def _summary_sim_entry(name, version, extra=None, dev=False):
+        entry = {
+            "name": name, "title": "Sim Plugin", "type": "metadata-provider",
+            "repo": f"https://github.com/detain/{name}",
+            "ref": "a" * 40 if dev else "c" * 40,
+            "artifactSha256": "0" * 64 if dev else "d" * 64,
+            "version": version, "minServerVersion": "1.0.0",
+            "verified": False, "deprecated": False, "yanked": False,
+            "author": "detain", "tags": ["sim"],
+        }
+        if dev:
+            entry["channel"] = "dev"
+        if extra:
+            entry.update(extra)
+        return entry
+
+    def test_roll_forward_preserves_handauthored_summary(self, update_wf, tmp_path):
+        """(phlix-plugins-020 — S-registry-18) The carry whitelist is the only thing
+        standing between a routine version bump and a silently blanked catalog card:
+        a hand-authored release summary must survive the roll-forward 1.0.0 ->
+        1.1.0, and it must WIN over a different summary the new tag's manifest
+        carries (curated catalog text beats upstream wording — same law as title).
+        Strip the carryField('summary') call from the mint branch and the rolled
+        entry loses the key, reddening this test."""
+        name = "phlix-plugin-rollsim"
+        catalog = {"schemaVersion": 2, "name": "Sim Catalog", "plugins": [
+            self._summary_sim_entry(name, "1.0.0", extra={"summary": "HAND-AUTHORED one-liner."}),
+        ]}
+        tagged = {
+            "name": name, "type": "metadata-provider", "version": "1.1.0",
+            "phlix_min_server_version": "1.0.0",
+            "summary": "UPSTREAM WORDING THAT MUST LOSE.",
+        }
+        out = self._run_summary_sim(update_wf, tmp_path,
+                                    [{"name": name, "tagged_manifest": tagged, "tagged_name": "v1.1.0"}],
+                                    catalog)
+        releases = [p for p in out if p["name"] == name and p["version"] != "dev"]
+        assert len(releases) == 1, f"roll-forward must leave exactly one release entry: {releases}"
+        entry = releases[0]
+        assert entry["version"] == "1.1.0", f"entry did not roll forward: {entry}"
+        assert entry.get("summary") == "HAND-AUTHORED one-liner.", \
+            f"hand-authored summary lost or clobbered on roll-forward: {entry}"
+        assert "UPSTREAM WORDING" not in json.dumps(out), \
+            "upstream manifest summary must never override a curated catalog summary"
+
+    def test_first_release_mints_summary_from_manifest(self, update_wf, tmp_path):
+        """(phlix-plugins-020 — S-registry-18) Mint path: a plugin whose FIRST-ever
+        release entry appears has no curated text to carry, so the one-liner falls
+        out of the tagged manifest when upstream carries a sane one. A manifest
+        summary that is not a single reasonable line is DROPPED, never truncated —
+        the untrusted-boundary posture the logSafe family encodes for prose."""
+        good, junk = "phlix-plugin-mintgood", "phlix-plugin-mintjunk"
+        catalog = {"schemaVersion": 2, "name": "Sim Catalog", "plugins": [
+            self._summary_sim_entry(good, "dev", dev=True),
+            self._summary_sim_entry(junk, "dev", dev=True),
+        ]}
+        good_manifest = {
+            "name": good, "type": "metadata-provider", "version": "1.2.3",
+            "phlix_min_server_version": "1.0.0", "summary": "Minted from upstream.",
+        }
+        junk_manifest = {
+            "name": junk, "type": "metadata-provider", "version": "1.2.3",
+            "phlix_min_server_version": "1.0.0",
+            "summary": ("x" * 300 + "\nmulti-line junk must never reach a card"),
+        }
+        out = self._run_summary_sim(
+            update_wf, tmp_path,
+            [
+                {"name": good, "tagged_manifest": good_manifest, "tagged_name": "v1.2.3"},
+                {"name": junk, "tagged_manifest": junk_manifest, "tagged_name": "v1.2.3"},
+            ],
+            catalog,
+        )
+        for name in (good, junk):
+            releases = [p for p in out if p["name"] == name and p["version"] != "dev"]
+            assert len(releases) == 1, f"{name}: expected one minted release entry: {releases}"
+            assert releases[0]["version"] == "1.2.3", f"{name}: {releases[0]}"
+        minted = [p for p in out if p["name"] == good and p["version"] != "dev"][0]
+        assert minted.get("summary") == "Minted from upstream.", \
+            f"manifest summary did not mint into the release entry: {minted}"
+        # Append order = curated-entry key order: a future bot rewrite carrying the
+        # value lands it in the same slot (byte stability, idempotency law).
+        keys = list(minted.keys())
+        assert keys.index("summary") > keys.index("tags"), f"summary must land after tags: {keys}"
+        blanked = [p for p in out if p["name"] == junk and p["version"] != "dev"][0]
+        assert "summary" not in blanked, \
+            f"junk manifest summary must be dropped, not minted or truncated: {blanked}"
 
     def test_stale_pin_block_never_gates(self, update_wf):
         """(CAT-4) Static half of the warning-only law: the surfacing block between
