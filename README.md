@@ -142,7 +142,7 @@ Per-**entry** fields (each object in `plugins`):
 | `channel` | no | Release-channel marker: `"dev"` on dev entries, `"release"` on semver entries. **Optional** — the channel is fully implied by `version` (the literal `"dev"` is the dev channel; a semver is the release channel), and where `channel` is present it **must agree** with that implication (an `if`/`then`/`else` arm in `plugins.schema.json` carries the law; `scripts/catalog-gate.jq` mirrors it, and the gate additionally refuses two rows under one name deriving the same channel). The explicit marking exists so consumers can resolve a name's two rows BY CHANNEL instead of relying on sort position: a first-match-by-name lookup lands on the release twin, and the dev entry never delivers. All carried dev entries in the shipped catalog migrated to carry `"dev"`; fresh updater entries omit the key (the implied form stays valid). **Catalog metadata only:** the current server never parses this field. |
 | `minServerVersion` | yes | Minimum Phlix server version the plugin declares (from its `phlix_min_server_version` at the pinned `ref`) — **required**: an entry whose plugin cannot declare it predates the install contract and does not belong in the official catalog (a relaxed fork edits its own schema copy — that is the escape hatch). **Catalog metadata only:** the current server does not include this field in its catalog wire shape and does not pre-gate the admin UI with it — it enforces compatibility at install time, after download, from the plugin's own manifest (`PluginLoader::satisfiesServerVersion`). |
 | `maxServerVersion` | no | Maximum Phlix server version supported (exclusive upper bound). Same metadata-only status as `minServerVersion`. |
-| `verified` | no | Catalog maintainer's **attestation**: whether a human reviewed this entry. **The current server does not read this boolean** — the default-deny install gate is the *pin itself*: the server verifies downloads against `ref` + `artifactSha256` (it recomputes the wire `verified` from pin presence, `CatalogEntry::verified()`, and refuses only an incomplete pin; operator override `PHLIX_PLUGINS_ALLOW_UNVERIFIED=1`). That is why dev-channel entries — always `false` — are still installable: they carry complete fresh pins. Auto-discovered entries start `false`. The updater RESETS a carried `true` to `false` as a re-attestation event whenever an auto pin move is not a fast-forward of the previously pinned commit, or a tag is recreated (same version, different commit). |
+| `verified` | no | Catalog maintainer's **attestation**: whether a human reviewed this entry. **The current server does not read this boolean** — the default-deny install gate is the *pin itself*: the server verifies downloads against `ref` + `artifactSha256` (it recomputes the wire `verified` from pin presence, `CatalogEntry::verified()`, and refuses only an incomplete pin; operator override `PHLIX_PLUGINS_ALLOW_UNVERIFIED=1`). That is why dev-channel entries — always `false` — are still installable: they carry complete fresh pins. Auto-discovered entries start `false`. The updater RESETS a carried `true` to `false` as a re-attestation event whenever an auto pin move is not a fast-forward of the previously pinned commit, a tag is recreated (same version, different commit), or the roll-forward moves the pinned version farther than the carry cap of `VERIFY_CARRY_MAX_STEPS` (3) release steps from the attested one — an attestation too old to bound is never silently inherited. |
 | `deprecated` | no | Whether the catalog maintainer marks this entry deprecated. **Catalog metadata only:** the current server does not parse this field — it neither warns operators nor changes installability; author-side vocabulary reserved for a future server-side deprecation surface. |
 | `yanked` | no | Whether this version has been withdrawn by the catalog maintainer. **Catalog metadata only:** the current server does not parse this field and does not hide entries from the listing — same reserved-vocabulary status as `deprecated`. |
 | `deprecationMessage` | no | Human-readable message intended for deprecated/yanked entries. **Catalog metadata only:** no current server or admin-UI surface reads it (see the `deprecated` / `yanked` rows). |
@@ -263,9 +263,12 @@ different actor:
   own non-empty title > a curated title carried from a same-name sibling entry,
   release entries preferred > derived from the repo name), `summary`
   and `description` carry forward; `verified` carries only while the pin ADVANCES
-  along fast-forward lineage — a recreated tag (same version, new commit) or a
-  non-ancestor pin move resets it to `false` (re-attestation, see the workflow
-  header). New auto-discovered entries start `verified: false`.
+  along fast-forward lineage AND the roll-forward stays within the carry age cap
+  of `VERIFY_CARRY_MAX_STEPS` (3) release steps — the distance of the highest
+  changed semver component between the pinned versions (1.0.0→2.0.0 is ONE step,
+  1.0.0→1.0.4 is FOUR) — while a recreated tag (same version, new commit), a
+  non-ancestor pin move, or a past-cap jump resets it to `false`
+  (re-attestation, see the workflow header). New auto-discovered entries start `verified: false`.
 - **Triggers:** a 6-hourly cron, a push to `master` (the only branch), and manual
   `repository_dispatch` of type `plugin-push` (the payload is never read — a
   dispatch just means "run now").
@@ -455,9 +458,15 @@ write-back only fires on changes). Sim-usage failures exit **2**, never
 status 1 — status 1 is reserved for the enumerated live robustness classes.
 
 Committed fixtures live in `tests/fixtures/updater/` (carry-verified,
-lineage ahead/missing/identical/diverged, same-version recreated-tag reset,
+carry-cap: a 4-step / N+1 roll-forward over `VERIFY_CARRY_MAX_STEPS` resets
+`verified` despite fast-forward lineage (`carry_cap.json`), lineage
+ahead/missing/identical/diverged, same-version recreated-tag reset,
 stale removal, dev-never-verified); the pytest harness that drives them is
-`TestUpdaterSimFixtures` in `tests/test_catalog.py`.
+`TestUpdaterSimFixtures` in `tests/test_catalog.py`. The carry-cap fixture
+also ships a self-verifying seam independent of pytest:
+`php scripts/update-checksums.php --fixture-test carry_cap` runs it through a
+child `--sim` invocation and asserts every carry/reset outcome exactly
+(exit 2 on any divergence, mirroring the sim-usage class).
 
 A `manifest_<name>.json` fixture (the plugin's `plugin.json` at the ref) makes
 the run behave like production for the title/type/version/minServerVersion

@@ -20,7 +20,10 @@
  * The security laws below are load-bearing and pinned by tests: a verified
  * attestation is only ever carried through the lineage decision
  * (releaseLineageOk + reattestedVerified) — a recreated tag or a broken
- * lineage resets trust with a TRUST line; dev entries are never verified;
+ * lineage resets trust with a TRUST line; the carry is further capped by
+ * version distance (verifiedCarryAgeExceeded at VERIFY_CARRY_MAX_STEPS) so a
+ * roll-forward spanning more than the cap resets trust the same way
+ * (phlix-plugins-005); dev entries are never verified;
  * stale release rows are removed on roll-forward; and retired allowlist
  * names are the one lawful bot-side prune.
  */
@@ -74,6 +77,13 @@ const JOB_TIMEOUT_S = 1800;
 // mirror, so the updater can never WRITE a catalog its own gate rejects.
 const CATALOG_TAG_RE = '/^[a-z0-9](?:[a-z0-9._-]{0,48}[a-z0-9])?$/';
 const CATALOG_TAG_MAX = 20;
+
+// Carry cap (phlix-plugins-005): a verified attestation may only be carried
+// through roll-forwards that move the pinned version by at most this many
+// release steps (the changed major/minor/patch component's distance — see
+// verifiedCarryAgeExceeded). Past the cap the attestation is too old to keep
+// inheriting silently: it resets to false and demands re-attestation.
+const VERIFY_CARRY_MAX_STEPS = 3;
 // SEMVER_RE: sourced AT RUNTIME from plugins.schema.json (S-registry-08 /
 // phlix-plugins-009): the old literal here re-implemented the grammar
 // loosely and drifted. One grammar, one authority. The tilde delimiter
@@ -684,6 +694,44 @@ function reattestedVerified(bool $wasVerified, bool $pinMoved, bool $sameVersion
     return [true, null];
 }
 
+// Age cap on trust inheritance (phlix-plugins-005). Lineage answers WHERE a
+// pin came from; this answers HOW FAR the attestation has been asked to
+// travel. Metric: release steps between the two pinned versions — the
+// distance of the highest CHANGED semver component (a 1.x -> 2.x move is ONE
+// step, a 1.0.x -> 1.0.y patch walk is |y-x| steps); prerelease/build
+// suffixes are ignored and the comparison is on the core triple, parsed with
+// the one canonical grammar (semverParts). Returns [exceeded(bool),
+// reason(?string)]: over-cap, backwards moves, and unparseable versions all
+// exceed — a version whose age cannot be bounded cannot silently keep its
+// inherited attestation (fail-closed, same posture as unknown lineage).
+function verifiedCarryAgeExceeded(?string $oldVersion, string $newVersion): array
+{
+    if ($oldVersion === null) {
+        return [false, null]; // nothing carried — the caller handles no-old-release
+    }
+    $old = semverParts($oldVersion);
+    $new = semverParts($newVersion);
+    if ($old === null || $new === null) {
+        return [true, 'attestation age unbounded — version not comparable semver (' . $oldVersion . ' -> ' . $newVersion . ')'];
+    }
+    if ($old[0] !== $new[0]) {
+        $steps = $new[0] - $old[0];
+    } elseif ($old[1] !== $new[1]) {
+        $steps = $new[1] - $old[1];
+    } elseif ($old[2] !== $new[2]) {
+        $steps = $new[2] - $old[2];
+    } else {
+        $steps = 0;
+    }
+    if ($steps < 0) {
+        return [true, 'attestation age unbounded — pin moved backwards (' . $oldVersion . ' -> ' . $newVersion . ')'];
+    }
+    if ($steps > VERIFY_CARRY_MAX_STEPS) {
+        return [true, 'attestation older than the carry cap (' . $steps . ' release steps from ' . $oldVersion . ' to ' . $newVersion . ', cap ' . VERIFY_CARRY_MAX_STEPS . ')'];
+    }
+    return [false, null];
+}
+
 // ---------------------------------------------------------------------------
 // CLI seam (S-registry-03): live CI invokes this script with no arguments and
 // env-only configuration (GITHUB_* plus the documented PHLIX_* seams) — that
@@ -705,6 +753,92 @@ $argvList = isset($argv) && is_array($argv) ? $argv : [];
 // without running the pipeline (exit 0).
 if (in_array('--print-semver-re', $argvList, true)) {
     echo semverReFromSchema(), chr(10);
+    exit(0);
+}
+
+// Self-verifying fixture seam (S-registry-04): runs one committed updater
+// fixture through --sim in a child process and asserts the outcome, so the
+// carry-cap law is pinned by the shipped script itself and not only by the
+// pytest harness. Usage failures exit 2 like every other sim-usage class.
+if (in_array('--fixture-test', $argvList, true)) {
+    $ftIdx = array_search('--fixture-test', $argvList, true);
+    $ftName = isset($argvList[$ftIdx + 1]) ? (string) $argvList[$ftIdx + 1] : '';
+    $ftFail = static function (string $message): never {
+        fwrite(STDERR, 'FATAL(fixture-test): ' . $message . "\n");
+        exit(2);
+    };
+    if ($ftName === '') {
+        $ftFail('usage: php scripts/update-checksums.php --fixture-test <name>');
+    }
+    if ($ftName !== 'carry_cap') {
+        $ftFail('unknown fixture-test: ' . $ftName);
+    }
+    $ftFixtures = __DIR__ . '/../tests/fixtures/updater/carry_cap.json';
+    if (!is_file($ftFixtures)) {
+        $ftFail('fixture not found: ' . $ftFixtures);
+    }
+    $ftToken = 'phlix-updater-fixtest-' . getmypid() . '-' . bin2hex(random_bytes(4));
+    $ftOut = (string) sys_get_temp_dir() . '/' . $ftToken . '.json';
+    $ftLog = (string) sys_get_temp_dir() . '/' . $ftToken . '.log';
+    $ftCleanup = static function () use ($ftOut, $ftLog): void {
+        foreach ([$ftOut, $ftLog] as $ftFile) {
+            if (is_file($ftFile)) {
+                unlink($ftFile);
+            }
+        }
+    };
+    $ftCheck = static function (bool $ok, string $what) use ($ftCleanup, $ftFail): void {
+        if (!$ok) {
+            $ftCleanup();
+            $ftFail('carry_cap — ' . $what);
+        }
+    };
+    $ftCmd = escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg(__FILE__) . ' --sim'
+        . ' --fixtures ' . escapeshellarg($ftFixtures)
+        . ' --out ' . escapeshellarg($ftOut)
+        . ' --log ' . escapeshellarg($ftLog) . ' 2>&1';
+    $ftLines = [];
+    $ftRc = 0;
+    exec($ftCmd, $ftLines, $ftRc);
+    $ftCheck($ftRc === 0, 'sim exited ' . $ftRc . ': ' . implode(' | ', array_slice($ftLines, -5)));
+    $ftDoc = json_decode((string) file_get_contents($ftOut), true);
+    $ftCheck(is_array($ftDoc) && isset($ftDoc['plugins']) && is_array($ftDoc['plugins']), 'sim catalog unreadable');
+    $ftRow = static function (string $rowName, string $rowVersion) use ($ftDoc): ?array {
+        foreach ($ftDoc['plugins'] as $row) {
+            if (is_array($row) && ($row['name'] ?? '') === $rowName && ($row['version'] ?? '') === $rowVersion) {
+                return $row;
+            }
+        }
+        return null;
+    };
+    $ftFresh = $ftRow('phlix-plugin-simcapfresh', '1.2.0');
+    $ftCheck($ftFresh !== null, 'missing carried release row phlix-plugin-simcapfresh@1.2.0');
+    $ftCheck(($ftFresh['verified'] ?? null) === true, 'within-cap roll-forward (2 patch steps) must carry verified=true, got ' . var_export($ftFresh['verified'] ?? null, true));
+    $ftOld = $ftRow('phlix-plugin-simcapold', '1.0.4');
+    $ftCheck($ftOld !== null, 'missing capped release row phlix-plugin-simcapold@1.0.4');
+    $ftCheck(($ftOld['verified'] ?? null) === false, 'over-cap roll-forward (4 patch steps, N+1) must reset verified=false, got ' . var_export($ftOld['verified'] ?? null, true));
+    $ftMajor = $ftRow('phlix-plugin-simcapmajor', '2.0.0');
+    $ftCheck($ftMajor !== null, 'missing major-step release row phlix-plugin-simcapmajor@2.0.0');
+    $ftCheck(($ftMajor['verified'] ?? null) === true, 'major advance counts as ONE step and must carry, got ' . var_export($ftMajor['verified'] ?? null, true));
+    $ftLogTxt = (string) file_get_contents($ftLog);
+    $ftCheck(str_contains($ftLogTxt, 'TRUST phlix-plugin-simcapold: 1.0.0 -> 1.0.4:'), 'capped plugin must emit a TRUST line');
+    $ftCheck(str_contains($ftLogTxt, 'carry cap'), 'TRUST line must name the carry cap as the reason');
+    $ftCheck(!str_contains($ftLogTxt, 'TRUST phlix-plugin-simcapfresh'), 'within-cap plugin must stay silent');
+    $ftCheck(!str_contains($ftLogTxt, 'TRUST phlix-plugin-simcapmajor'), 'major-step plugin must stay silent');
+    $ftFreshLine = '';
+    $ftOldLine = '';
+    foreach (explode("\n", $ftLogTxt) as $ftLogLine) {
+        if (str_contains($ftLogLine, 'simcapfresh') && str_contains($ftLogLine, 'release version 1.0.0 -> 1.2.0')) {
+            $ftFreshLine = $ftLogLine;
+        }
+        if (str_contains($ftLogLine, 'simcapold') && str_contains($ftLogLine, 'release version 1.0.0 -> 1.0.4')) {
+            $ftOldLine = $ftLogLine;
+        }
+    }
+    $ftCheck(str_contains($ftFreshLine, 'verified carry=true'), 'within-cap roll-forward line must report carry=true (got: ' . $ftFreshLine . ')');
+    $ftCheck(str_contains($ftOldLine, 'verified carry=false'), 'over-cap roll-forward line must report carry=false (got: ' . $ftOldLine . ')');
+    $ftCleanup();
+    echo 'OK fixture-test carry_cap' . PHP_EOL;
     exit(0);
 }
 
@@ -1290,6 +1424,19 @@ foreach ($state as $name => $st) {
                     }
                 }
                 $carriedVerified = carryVerified($oldEntries);
+                // Carry age cap (phlix-plugins-005): even provably fast-forward
+                // lineage stops inheriting trust once the version has moved
+                // further than VERIFY_CARRY_MAX_STEPS release steps from the
+                // attested one. The cap decision stands alone — it fires
+                // before (and instead of) the lineage note so a capped carry
+                // never double-reports.
+                if ($carriedVerified === true && is_string($oldVersion)) {
+                    [$capHit, $capNote] = verifiedCarryAgeExceeded($oldVersion, $tagVersion);
+                    if ($capHit === true) {
+                        $carriedVerified = false;
+                        echo 'TRUST ' . $name . ': ' . $oldVersion . ' -> ' . $tagVersion . ': ' . $capNote . " — verified reset to false for re-attestation\n";
+                    }
+                }
                 // Fixture/skip runs call no gh, so the live lineage probe is
                 // replaced by the fixture-provided compare-status map (sim
                 // mode via PHLIX_SIM_LINEAGE_JSON). The absence of a map in a

@@ -1,0 +1,209 @@
+{
+  "comment": "S-registry-04 carry age cap (phlix-plugins-005): VERIFY_CARRY_MAX_STEPS=3 release steps. Three verified 1.0.0 releases roll forward over provably fast-forward ('ahead') lineage - lineage alone would carry all three. phlix-plugin-simcapfresh moves 2 minor steps (1.0.0 -> 1.2.0: within cap, verified carries true, silent); phlix-plugin-simcapold moves 4 patch steps (N+1: over cap, verified resets false with a TRUST 'carry cap' line despite the ahead lineage - the cap stands alone); phlix-plugin-simcapmajor moves one MAJOR step (1.0.0 -> 2.0.0: the changed-component distance is 1, within cap, carries). Self-verified by php scripts/update-checksums.php --fixture-test carry_cap.",
+  "plugins": {
+    "schemaVersion": 2,
+    "name": "Phlix Plugin Catalog",
+    "description": "Fixture baseline catalog",
+    "homepage": "https://github.com/detain/phlix-plugins",
+    "plugins": [
+      {
+        "name": "phlix-plugin-simcapfresh",
+        "title": "Sim Simcapfresh",
+        "type": "metadata-provider",
+        "repo": "https://github.com/detain/phlix-plugin-simcapfresh",
+        "ref": "cccccccccccccccccccccccccccccccccccccccc",
+        "artifactSha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "version": "1.0.0",
+        "minServerVersion": "1.0.0",
+        "verified": true,
+        "deprecated": false,
+        "yanked": false,
+        "author": "detain",
+        "tags": [
+          "sim"
+        ],
+        "summary": "HAND-AUTHORED within-cap one-liner."
+      },
+      {
+        "name": "phlix-plugin-simcapfresh",
+        "title": "Sim Simcapfresh",
+        "type": "metadata-provider",
+        "repo": "https://github.com/detain/phlix-plugin-simcapfresh",
+        "ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "artifactSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "version": "dev",
+        "minServerVersion": "1.0.0",
+        "verified": false,
+        "deprecated": false,
+        "yanked": false,
+        "author": "detain",
+        "tags": [
+          "sim"
+        ]
+      },
+      {
+        "name": "phlix-plugin-simcapold",
+        "title": "Sim Simcapold",
+        "type": "metadata-provider",
+        "repo": "https://github.com/detain/phlix-plugin-simcapold",
+        "ref": "cccccccccccccccccccccccccccccccccccccccc",
+        "artifactSha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "version": "1.0.0",
+        "minServerVersion": "1.0.0",
+        "verified": true,
+        "deprecated": false,
+        "yanked": false,
+        "author": "detain",
+        "tags": [
+          "sim"
+        ],
+        "summary": "HAND-AUTHORED over-cap one-liner."
+      },
+      {
+        "name": "phlix-plugin-simcapold",
+        "title": "Sim Simcapold",
+        "type": "metadata-provider",
+        "repo": "https://github.com/detain/phlix-plugin-simcapold",
+        "ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "artifactSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "version": "dev",
+        "minServerVersion": "1.0.0",
+        "verified": false,
+        "deprecated": false,
+        "yanked": false,
+        "author": "detain",
+        "tags": [
+          "sim"
+        ]
+      },
+      {
+        "name": "phlix-plugin-simcapmajor",
+        "title": "Sim Simcapmajor",
+        "type": "metadata-provider",
+        "repo": "https://github.com/detain/phlix-plugin-simcapmajor",
+        "ref": "cccccccccccccccccccccccccccccccccccccccc",
+        "artifactSha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "version": "1.0.0",
+        "minServerVersion": "1.0.0",
+        "verified": true,
+        "deprecated": false,
+        "yanked": false,
+        "author": "detain",
+        "tags": [
+          "sim"
+        ],
+        "summary": "HAND-AUTHORED major-step one-liner."
+      },
+      {
+        "name": "phlix-plugin-simcapmajor",
+        "title": "Sim Simcapmajor",
+        "type": "metadata-provider",
+        "repo": "https://github.com/detain/phlix-plugin-simcapmajor",
+        "ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "artifactSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "version": "dev",
+        "minServerVersion": "1.0.0",
+        "verified": false,
+        "deprecated": false,
+        "yanked": false,
+        "author": "detain",
+        "tags": [
+          "sim"
+        ]
+      }
+    ]
+  },
+  "discovery": [
+    "phlix-plugin-simcapfresh",
+    "phlix-plugin-simcapold",
+    "phlix-plugin-simcapmajor"
+  ],
+  "allowlist": {
+    "admit": [
+      "phlix-plugin-simcapfresh",
+      "phlix-plugin-simcapold",
+      "phlix-plugin-simcapmajor"
+    ],
+    "pending": [],
+    "retired": []
+  },
+  "state": {
+    "phlix-plugin-simcapfresh": {
+      "ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "manifest": {
+        "name": "phlix-plugin-simcapfresh",
+        "type": "metadata-provider",
+        "version": "9.9.9",
+        "phlix_min_server_version": "1.0.0"
+      },
+      "topics": [
+        "sim"
+      ],
+      "tagged": {
+        "ref": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "name": "v1.2.0",
+        "manifest": {
+          "name": "phlix-plugin-simcapfresh",
+          "type": "metadata-provider",
+          "version": "1.2.0",
+          "phlix_min_server_version": "1.0.0"
+        }
+      }
+    },
+    "phlix-plugin-simcapold": {
+      "ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "manifest": {
+        "name": "phlix-plugin-simcapold",
+        "type": "metadata-provider",
+        "version": "9.9.9",
+        "phlix_min_server_version": "1.0.0"
+      },
+      "topics": [
+        "sim"
+      ],
+      "tagged": {
+        "ref": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "name": "v1.0.4",
+        "manifest": {
+          "name": "phlix-plugin-simcapold",
+          "type": "metadata-provider",
+          "version": "1.0.4",
+          "phlix_min_server_version": "1.0.0"
+        }
+      }
+    },
+    "phlix-plugin-simcapmajor": {
+      "ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "manifest": {
+        "name": "phlix-plugin-simcapmajor",
+        "type": "metadata-provider",
+        "version": "9.9.9",
+        "phlix_min_server_version": "1.0.0"
+      },
+      "topics": [
+        "sim"
+      ],
+      "tagged": {
+        "ref": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "name": "v2.0.0",
+        "manifest": {
+          "name": "phlix-plugin-simcapmajor",
+          "type": "metadata-provider",
+          "version": "2.0.0",
+          "phlix_min_server_version": "1.0.0"
+        }
+      }
+    }
+  },
+  "lineage": {
+    "phlix-plugin-simcapfresh cccccccccccccccccccccccccccccccccccccccc eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee": "ahead",
+    "phlix-plugin-simcapold cccccccccccccccccccccccccccccccccccccccc eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee": "ahead",
+    "phlix-plugin-simcapmajor cccccccccccccccccccccccccccccccccccccccc eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee": "ahead"
+  }
+}
