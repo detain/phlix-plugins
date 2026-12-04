@@ -511,9 +511,34 @@ function fetchTargetTarball(string $name, string $sha, string $dir, string $suff
         @unlink($tarball);
         return null;
     }
-    $extract = $dir . '/phlix_extract_' . $name . $suffix;
-    shell_exec('rm -rf ' . $extract);
-    shell_exec('mkdir -p ' . $extract . ' && tar -xzf ' . $tarball . ' -C ' . $extract . ' --strip-components=1 2>&1');
+    // Extraction hardening (review phlix-plugins-012): the old leg ran tar into
+    // a pre-cleaned fixed path and SWALLOWED its exit status ('2>&1' into a
+    // discarded stdout), so a failed extraction — archive members escaping the
+    // unpack directory, garbage payloads past a valid gzip trailer — continued
+    // silently into readManifest while the digest was pinned anyway. Three
+    // closures now: (1) a FRESH `mktemp -d` directory (0700, never a reused path
+    // that could hold a crashed run's leftovers or a pre-seeded plugin.json);
+    // (2) --no-same-owner --no-same-permissions so foreign uid/gid and setuid/
+    // mode bits from a hostile archive can never be adopted on the runner;
+    // (3) tar's exit status captured exactly like the gzip -t guard above — a
+    // non-zero status aborts the entry the same way (file dropped, scratch
+    // removed, null returned so the caller never writes state for it) instead
+    // of continuing on a half-extracted tree.
+    $extract = trim((string) shell_exec('mktemp -d'));
+    if ($extract === '' || !is_dir($extract)) {
+        fwrite(STDERR, 'REFUSE: tarball for ' . $name . '@' . substr($sha, 0, 12) . " could not create a fresh extraction directory (mktemp) — refusing entry\n");
+        echo 'SKIP ' . $name . ": extraction directory creation failed — not unpacking\n";
+        @unlink($tarball);
+        return null;
+    }
+    $tarStatus = trim((string) shell_exec('tar -xzf ' . $tarball . ' -C ' . $extract . ' --strip-components=1 --no-same-owner --no-same-permissions 2>/dev/null; echo $?'));
+    if ($tarStatus !== '0') {
+        fwrite(STDERR, 'REFUSE: tarball for ' . $name . '@' . substr($sha, 0, 12) . " failed tar extraction integrity test (tar exit '" . $tarStatus . "') — refusing half-extracted entry\n");
+        echo 'SKIP ' . $name . ": tarball failed tar extraction check\n";
+        @unlink($tarball);
+        shell_exec('rm -rf ' . $extract);
+        return null;
+    }
     $manifest = readManifest($extract . '/plugin.json');
     // Scratch hygiene (review seceng M-PHLIX-PLUGINS-09): once the digest and
     // the manifest are captured neither the tarball nor the unpacked copy is

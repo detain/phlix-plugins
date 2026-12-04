@@ -1612,7 +1612,7 @@ class TestWorkflowContract:
         failure path) — 41 repos x 2 targets no longer accumulate in stateDir."""
         assert updater_php.count("@unlink($tarball)") >= 5, "tarball cleanup paths missing"
         assert updater_php.count("shell_exec('rm -rf ' . $extract)") == 2, (
-            "extract dir must be pre-cleaned AND removed after capture"
+            "extract dir must be removed on the aborted entry AND after capture"
         )
 
     def test_updater_log_sanitizes_untrusted_strings(self, updater_php):
@@ -4196,7 +4196,7 @@ class TestRefusalVocabulary:
 
     def test_updater_validation_surfaces_speak_refuse(self, updater_php):
         """Every fail-closed VALIDATION/TRUST arm carries the token (admission
-        allowlist, catalog parse/shape, semver authority, and the three
+        allowlist, catalog parse/shape, semver authority, and the five
         tarball trust refusals); the operational exits keep ERROR — the
         documented split. Bare quoted `'FATAL: ` is the fourth-token class
         that once slipped through: zero occurrences on a validation stop are
@@ -4212,8 +4212,9 @@ class TestRefusalVocabulary:
             "REFUSE: semver authority missing or malformed",
         ):
             assert frag in updater_php, f"updater refusal surface lost token: {frag!r}"
-        assert updater_php.count("REFUSE: tarball for") == 3, (
-            "curl partial-bytes / redirect-ownership / gzip-integrity trust "
+        assert updater_php.count("REFUSE: tarball for") == 5, (
+            "curl partial-bytes / redirect-ownership / gzip-integrity / "
+            "mktemp-fresh-dir / tar-integrity trust "
             "refusals must all speak REFUSE")
         assert updater_php.count("'FATAL: ") == 0, (
             "a bare FATAL:-prefixed validation stop reappeared — every "
@@ -4502,3 +4503,164 @@ class TestSchemaGateParity:
         assert "OK: 3 entries" in synthetic.stdout, synthetic.stdout
         live = TestCatalogGateNegative._run_gate(repo_root, repo_root / "plugins.json")
         assert live.returncode == 0, live.stderr
+
+
+class TestTarHardening:
+    """(S-registry-11 / review phlix-plugins-012) Archive-extraction hardening in
+    fetchTargetTarball(): the extraction legs must run tar into a FRESH mktemp -d
+    directory with --no-same-owner --no-same-permissions, capture tar's exit
+    status, and ABORT the entry (no digest written, no state, no catalog write)
+    when the archive fails to unpack — instead of the old `mkdir -p ... 2>&1`
+    leg that swallowed the status and pinned a digest computed over bytes whose
+    tar payload was never validated. The static pins lock the invocation
+    contract; the executable legs drive the real updater with fake gh/curl and a
+    gzip-valid but tar-truncated fixture to prove the abort is observable."""
+
+    NAME = "phlix-plugin-tarh"
+    FAKE_SHA = "0123456789abcdef0123456789abcdef01234567"
+
+    @pytest.fixture
+    def updater_php(self, repo_root):
+        return (repo_root / "scripts" / "update-checksums.php").read_text()
+
+    @staticmethod
+    def _build_tar_fixtures(tmp_path):
+        """(clean, truncated) tar.gz paths. The truncated fixture is a COMPLETE
+        gzip stream whose tar payload dies mid-member: gzip -t passes (the bug
+        class this step closes is exactly the gap gzip -t cannot see), tar exits
+        non-zero."""
+        import gzip as _gz
+        import hashlib as _hl
+        import io as _io
+        import tarfile as _tf
+        manifest = json.dumps({
+            "name": TestTarHardening.NAME, "type": "metadata-provider",
+            "version": "9.9.9", "phlix_min_server_version": "1.0.0",
+        }).encode()
+        buf = _io.BytesIO()
+        with _tf.open(fileobj=buf, mode="w") as tf:
+            ti = _tf.TarInfo("pkg/plugin.json")
+            ti.size = len(manifest)
+            tf.addfile(ti, _io.BytesIO(manifest))
+            ti2 = _tf.TarInfo("pkg/padding.bin")
+            ti2.size = 10240
+            tf.addfile(ti2, _io.BytesIO(b"x" * 10240))
+        raw = buf.getvalue()
+        clean = tmp_path / "clean.tar.gz"
+        clean.write_bytes(_gz.compress(raw))
+        trunc = tmp_path / "trunc.tar.gz"
+        trunc.write_bytes(_gz.compress(raw[: 512 + 512 + 4096]))  # mid padding member
+        return clean, trunc, _hl
+
+    def test_tar_hardening_contract_pins_the_extraction_invocation(self, updater_php):
+        """The extraction legs carry the three closures: fresh mktemp dir,
+        ownership/mode drops, and an rc capture that aborts before readManifest."""
+        assert "trim((string) shell_exec('mktemp -d'))" in updater_php, \
+            "extraction must target a fresh mktemp -d directory"
+        tar_leg = ("shell_exec('tar -xzf ' . $tarball . ' -C ' . $extract . "
+                   "' --strip-components=1 --no-same-owner "
+                   "--no-same-permissions 2>/dev/null; echo $?'));")
+        assert tar_leg in updater_php, \
+            "tar invocation must drop same-owner/same-permissions and capture rc"
+        assert "if ($tarStatus !== '0') {" in updater_php, \
+            "non-zero tar status must guard the entry"
+        # The old swallowing legs are gone: fixed pre-cleaned path, mkdir chain,
+        # and the '2>&1' status-laundering suffix must not return.
+        assert "$dir . '/phlix_extract_'" not in updater_php
+        assert "mkdir -p ' . $extract" not in updater_php
+        assert "--strip-components=1 2>&1" not in updater_php
+        # Ordering: the curl rc guard precedes extraction; the tar guard precedes
+        # any manifest read, so a half-extracted tree can never be trusted.
+        assert updater_php.index("if ($curlExit !== '0') {") < updater_php.index(
+            "trim((string) shell_exec('mktemp -d'))"), "mktemp must follow the curl guard"
+        assert updater_php.index("if ($tarStatus !== '0') {") < updater_php.index(
+            "$manifest = readManifest($extract . '/plugin.json');"), \
+            "tar rc abort must precede readManifest"
+
+    def _live_run(self, tmp_path, tarball_fixture):
+        """Drive the staged updater LIVE (no PHLIX_SKIP_FETCH) with fake gh +
+        fake curl serving `tarball_fixture`; returns the CompletedProcess plus
+        the paths the entry could have touched."""
+        php = shutil.which("php")
+        if php is None:  # pragma: no cover - ubuntu runners ship php
+            pytest.skip("php binary unavailable in this venue")
+        script = TestWorkflowContract._stage_updater_copy("", tmp_path)
+        state = tmp_path / "state"
+        state.mkdir()
+        (state / "plugins.json").write_text(json.dumps({"schemaVersion": 2, "plugins": []}))
+        allow = tmp_path / "allowlist.json"
+        allow.write_text(json.dumps({"admit": [self.NAME], "pending": [], "retired": []}))
+        bindir = tmp_path / "bin"
+        bindir.mkdir()
+        gh = bindir / "gh"
+        gh.write_text(
+            "#!/bin/sh\n"
+            'case "$*" in\n'
+            '  */commits/*) echo ' + self.FAKE_SHA + ' ;;\n'
+            '  *tags*) exit 0 ;;\n'
+            '  *) printf \'{"default_branch":"master","topics":[],'
+            '"owner":"detain","full_name":"detain/' + self.NAME + '"}\\n\' ;;\n'
+            "esac\n"
+        )
+        gh.chmod(0o755)
+        curl = bindir / "curl"
+        curl.write_text(
+            "#!/bin/sh\n"
+            "out=; url=\n"
+            'for a in "$@"; do\n'
+            '  case "$prev" in -o) out="$a" ;; esac\n'
+            '  case "$a" in http*) url="$a" ;; esac\n'
+            '  prev="$a"\n'
+            "done\n"
+            'cp "$FAKE_TARBALL" "$out" || exit 22\n'
+            'printf \'%s\\t0\\n\' "$url"\n'
+        )
+        curl.chmod(0o755)
+        ws = tmp_path / "ws"
+        ws.mkdir()
+        env = {
+            "PATH": f"{bindir}:/usr/bin:/bin",
+            "TMPDIR": str(tmp_path),
+            "PHLIX_STATE_DIR": str(state),
+            "PHLIX_DISCOVERY_JSON": json.dumps([self.NAME]),
+            "PHLIX_ADMISSION_ALLOWLIST": str(allow),
+            "GITHUB_WORKSPACE": str(ws),
+            "GITHUB_OUTPUT": str(tmp_path / "gh_output"),
+            "GITHUB_STEP_SUMMARY": str(tmp_path / "step_summary.md"),
+            "FAKE_TARBALL": str(tarball_fixture),
+        }
+        r = subprocess.run([php, str(script)], env=env, capture_output=True, text=True, timeout=60)
+        return r, state, ws
+
+    def test_tar_hardening_truncated_tar_aborts_entry_without_digest(self, tmp_path):
+        """A gzip-valid but tar-truncated archive must abort the entry: REFUSE on
+        stderr, SKIP on stdout, no state file, no catalog write, red run."""
+        _, trunc, _ = self._build_tar_fixtures(tmp_path)
+        r, state, ws = self._live_run(tmp_path, trunc)
+        assert r.returncode == 1, f"aborted sole entry is a red run: {r.stderr}\n{r.stdout}"
+        assert "REFUSE:" in r.stderr and "failed tar extraction integrity test" in r.stderr, r.stderr
+        assert "SKIP " + self.NAME + ": tarball failed tar extraction check" in r.stdout, r.stdout
+        assert "SKIP " + self.NAME + ": dev tarball fetch failed at HEAD" in r.stdout, r.stdout
+        assert not (state / f"sha256_{self.NAME}.txt").exists(), \
+            "no digest may be written for an entry whose extraction failed"
+        assert not (ws / "plugins.json").exists(), \
+            "the aborted entry must never reach the catalog write-back"
+        assert "all discovered repos were skipped or failed" in r.stderr
+
+    def test_tar_hardening_clean_entry_still_pins_tarball_digest(self, tmp_path):
+        """Behavior-neutral proof: the hardening did not move the digest source —
+        a clean archive still lands its dev row with artifactSha256 equal to the
+        sha256 of the tarball bytes."""
+        import hashlib
+        clean, _, _ = self._build_tar_fixtures(tmp_path)
+        r, state, ws = self._live_run(tmp_path, clean)
+        assert r.returncode == 0, f"clean entry must go green: {r.stderr}\n{r.stdout}"
+        catalog = json.loads((ws / "plugins.json").read_text())
+        rows = {p["name"]: p for p in catalog["plugins"]}
+        row = rows[self.NAME]
+        assert row["version"] == "dev"
+        assert row["ref"] == self.FAKE_SHA
+        assert row["artifactSha256"] == hashlib.sha256(clean.read_bytes()).hexdigest(), \
+            "dev digest must stay the tarball-bytes sha256 (S-09 conservation law)"
+        assert row["verified"] is False
+        assert (state / f"sha256_{self.NAME}.txt").exists()
