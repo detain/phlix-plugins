@@ -267,8 +267,9 @@ different actor:
   of `VERIFY_CARRY_MAX_STEPS` (3) release steps — the distance of the highest
   changed semver component between the pinned versions (1.0.0→2.0.0 is ONE step,
   1.0.0→1.0.4 is FOUR) — while a recreated tag (same version, new commit), a
-  non-ancestor pin move, or a past-cap jump resets it to `false`
-  (re-attestation, see the workflow header). New auto-discovered entries start `verified: false`.
+  non-ancestor pin move, a past-cap jump, or a pin whose age cannot be bounded
+  (a backwards move, or a pinned version outside the semver grammar) resets it
+  to `false` (re-attestation, see the workflow header). New auto-discovered entries start `verified: false`.
 - **Triggers:** a 6-hourly cron, a push to `master` (the only branch), and manual
   `repository_dispatch` of type `plugin-push` (the payload is never read — a
   dispatch just means "run now").
@@ -462,9 +463,10 @@ carry-cap: a 4-step / N+1 roll-forward over `VERIFY_CARRY_MAX_STEPS` resets
 `verified` despite fast-forward lineage (`carry_cap.json`), lineage
 ahead/missing/identical/diverged, same-version recreated-tag reset,
 stale removal, dev-never-verified); the pytest harness that drives them is
-`TestUpdaterSimFixtures` in `tests/test_catalog.py`. The carry-cap fixture
-also ships a self-verifying seam independent of pytest:
-`php scripts/update-checksums.php --fixture-test carry_cap` runs it through a
+`TestUpdaterSimFixtures` in `tests/test_catalog.py` — except `carry_cap.json`,
+which pytest does NOT drive: the carry-cap fixture is executed solely by its
+self-verifying seam,
+`php scripts/update-checksums.php --fixture-test carry_cap`, which runs it through a
 child `--sim` invocation and asserts every carry/reset outcome exactly
 (exit 2 on any divergence, mirroring the sim-usage class).
 

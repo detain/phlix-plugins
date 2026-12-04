@@ -14,8 +14,9 @@
  *      robustness contract below included.
  *   2. --sim — fixture-driven simulation for tests. See the CLI seam above
  *      Phase A for flags and semantics; committed fixtures live in
- *      tests/fixtures/updater/ and the pytest harness that drives them lives
- *      in tests/test_catalog.py.
+ *      tests/fixtures/updater/; the pytest harness that drives most of them
+ *      lives in tests/test_catalog.py, and carry_cap.json is driven by the
+ *      self-verifying --fixture-test seam below (not by pytest).
  *
  * The security laws below are load-bearing and pinned by tests: a verified
  * attestation is only ever carried through the lineage decision
@@ -813,20 +814,38 @@ if (in_array('--fixture-test', $argvList, true)) {
     };
     $ftFresh = $ftRow('phlix-plugin-simcapfresh', '1.2.0');
     $ftCheck($ftFresh !== null, 'missing carried release row phlix-plugin-simcapfresh@1.2.0');
-    $ftCheck(($ftFresh['verified'] ?? null) === true, 'within-cap roll-forward (2 patch steps) must carry verified=true, got ' . var_export($ftFresh['verified'] ?? null, true));
+    $ftCheck(($ftFresh['verified'] ?? null) === true, 'within-cap roll-forward (2 minor steps) must carry verified=true, got ' . var_export($ftFresh['verified'] ?? null, true));
     $ftOld = $ftRow('phlix-plugin-simcapold', '1.0.4');
     $ftCheck($ftOld !== null, 'missing capped release row phlix-plugin-simcapold@1.0.4');
     $ftCheck(($ftOld['verified'] ?? null) === false, 'over-cap roll-forward (4 patch steps, N+1) must reset verified=false, got ' . var_export($ftOld['verified'] ?? null, true));
     $ftMajor = $ftRow('phlix-plugin-simcapmajor', '2.0.0');
     $ftCheck($ftMajor !== null, 'missing major-step release row phlix-plugin-simcapmajor@2.0.0');
     $ftCheck(($ftMajor['verified'] ?? null) === true, 'major advance counts as ONE step and must carry, got ' . var_export($ftMajor['verified'] ?? null, true));
+    $ftEdge = $ftRow('phlix-plugin-simcapedge', '1.0.3');
+    $ftCheck($ftEdge !== null, 'missing exact-cap release row phlix-plugin-simcapedge@1.0.3');
+    $ftCheck(($ftEdge['verified'] ?? null) === true, 'exactly-at-cap roll-forward (3 steps — the comparison is strictly-over) must carry verified=true, got ' . var_export($ftEdge['verified'] ?? null, true));
+    $ftBack = $ftRow('phlix-plugin-simcapback', '1.0.1');
+    $ftCheck($ftBack !== null, 'missing backwards-pin release row phlix-plugin-simcapback@1.0.1');
+    $ftCheck(($ftBack['verified'] ?? null) === false, 'backwards pin move (1.0.4 -> 1.0.1) fails closed on unbounded age: must reset verified=false, got ' . var_export($ftBack['verified'] ?? null, true));
+    $ftUnc = $ftRow('phlix-plugin-simcapuncarrivable', '1.1.0');
+    $ftCheck($ftUnc !== null, 'missing ungrammatical-pin release row phlix-plugin-simcapuncarrivable@1.1.0');
+    $ftCheck(($ftUnc['verified'] ?? null) === false, 'pin version outside the semver grammar (1.0-fixture -> 1.1.0) fails closed on unbounded age: must reset verified=false, got ' . var_export($ftUnc['verified'] ?? null, true));
     $ftLogTxt = (string) file_get_contents($ftLog);
     $ftCheck(str_contains($ftLogTxt, 'TRUST phlix-plugin-simcapold: 1.0.0 -> 1.0.4:'), 'capped plugin must emit a TRUST line');
     $ftCheck(str_contains($ftLogTxt, 'carry cap'), 'TRUST line must name the carry cap as the reason');
+    $ftCheck(str_contains($ftLogTxt, 'TRUST phlix-plugin-simcapback: 1.0.4 -> 1.0.1:'), 'backwards pin move must emit a TRUST line');
+    $ftCheck(str_contains($ftLogTxt, 'pin moved backwards'), 'backwards TRUST line must name the backwards pin as the reason');
+    $ftCheck(str_contains($ftLogTxt, 'TRUST phlix-plugin-simcapuncarrivable: 1.0-fixture -> 1.1.0:'), 'ungrammatical pin version must emit a TRUST line');
+    $ftCheck(str_contains($ftLogTxt, 'not comparable semver'), 'ungrammatical TRUST line must name the incomparable version as the reason');
     $ftCheck(!str_contains($ftLogTxt, 'TRUST phlix-plugin-simcapfresh'), 'within-cap plugin must stay silent');
     $ftCheck(!str_contains($ftLogTxt, 'TRUST phlix-plugin-simcapmajor'), 'major-step plugin must stay silent');
+    $ftCheck(!str_contains($ftLogTxt, 'TRUST phlix-plugin-simcapedge'), 'exactly-at-cap plugin must stay silent');
+    $ftCheck(substr_count($ftLogTxt, 'TRUST ') === 3, 'exactly three fail-closed TRUST lines expected (cap / backwards / ungrammatical), got ' . substr_count($ftLogTxt, 'TRUST '));
     $ftFreshLine = '';
     $ftOldLine = '';
+    $ftEdgeLine = '';
+    $ftBackLine = '';
+    $ftUncLine = '';
     foreach (explode("\n", $ftLogTxt) as $ftLogLine) {
         if (str_contains($ftLogLine, 'simcapfresh') && str_contains($ftLogLine, 'release version 1.0.0 -> 1.2.0')) {
             $ftFreshLine = $ftLogLine;
@@ -834,9 +853,21 @@ if (in_array('--fixture-test', $argvList, true)) {
         if (str_contains($ftLogLine, 'simcapold') && str_contains($ftLogLine, 'release version 1.0.0 -> 1.0.4')) {
             $ftOldLine = $ftLogLine;
         }
+        if (str_contains($ftLogLine, 'simcapedge') && str_contains($ftLogLine, 'release version 1.0.0 -> 1.0.3')) {
+            $ftEdgeLine = $ftLogLine;
+        }
+        if (str_contains($ftLogLine, 'simcapback') && str_contains($ftLogLine, 'release version 1.0.4 -> 1.0.1')) {
+            $ftBackLine = $ftLogLine;
+        }
+        if (str_contains($ftLogLine, 'simcapuncarrivable') && str_contains($ftLogLine, 'release version 1.0-fixture -> 1.1.0')) {
+            $ftUncLine = $ftLogLine;
+        }
     }
     $ftCheck(str_contains($ftFreshLine, 'verified carry=true'), 'within-cap roll-forward line must report carry=true (got: ' . $ftFreshLine . ')');
     $ftCheck(str_contains($ftOldLine, 'verified carry=false'), 'over-cap roll-forward line must report carry=false (got: ' . $ftOldLine . ')');
+    $ftCheck(str_contains($ftEdgeLine, 'verified carry=true'), 'exactly-at-cap roll-forward line must report carry=true (got: ' . $ftEdgeLine . ')');
+    $ftCheck(str_contains($ftBackLine, 'verified carry=false'), 'backwards roll-forward line must report carry=false (got: ' . $ftBackLine . ')');
+    $ftCheck(str_contains($ftUncLine, 'verified carry=false'), 'ungrammatical roll-forward line must report carry=false (got: ' . $ftUncLine . ')');
     $ftCleanup();
     echo 'OK fixture-test carry_cap' . PHP_EOL;
     exit(0);
