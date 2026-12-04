@@ -39,6 +39,17 @@
 #     verified row per name, so a shadowed dev twin never delivers) needs the
 #     (name, channel) pair itself unique. Derived channel = explicit channel
 #     where present, else version-literal (dev/else release). S-registry-02.
+#   * two DIFFERENT names collide as NEAR-DUPLICATES — one is a PREFIX of the
+#     other (the squatter shape: 'phlix-plugin-trakt2' beside 'phlix-plugin-trakt')
+#     or the two become EQUAL once '-'/'_' are stripped (hyphen-fold:
+#     'phlix-plugin-foo-bar' vs 'phlix-plugin-foobar') — unless the pair is
+#     listed in NEAR_DUP_ALLOWLIST below. Each pair is compared once per
+#     DISTINCT-NAME couple, so unrelated sibling suffixes (trakt2 vs trakt3)
+#     never collide; the law makes every new neighborhood an owner decision
+#     instead of a silently accepted catalog shape (review phlix-plugins-019;
+#     the owner-acknowledged phantom-mint pair is the one allowlisted
+#     exception, mirrored in scripts/admission-allowlist.json .near_duplicate).
+#     S-registry-17.
 #
 # The ajv JSON-Schema step remains the authoritative FULL-schema check; this
 # mirror exists so the PHP-first updater can gate without pulling a Node
@@ -60,6 +71,20 @@ def badstr($f; $re): (getpath([$f]) | (type == "string" and test($re)) | not);
 # repo as 'https://github.com/detain/' . $name — so anything listed here is
 # by definition a hand-curated override and must be justified in review.
 def NAME_BASENAME_OVERRIDES: [];
+# Owner-ruled NEAR-DUPLICATE exemptions (phlix-plugins-019 / S-registry-17).
+# Every entry is a two-name couple in canonical order (the pair as produced by
+# ascending sort of the distinct catalog names) that the owner has ACCEPTED as
+# a known catalog neighborhood; the README carries the ruling prose. A new
+# near-duplicate is therefore a decision, never an accident: admitting one
+# requires an entry here AND the mirrored entry in scripts/admission-allowlist
+# .near_duplicate (test_admission_near_duplicate_pairs_are_ruled pins the two
+# views cannot drift). One exception today, per the 2026-11-12 owner ruling:
+# the bare 'phlix-plugin-phantom-mint' is retired in favor of
+# 'phlix-plugin-phantom-mint-theme' and stays in the catalog only while its
+# repo is still discovered (see README 'Phantom Mint duplicate').
+def NEAR_DUP_ALLOWLIST: [
+  ["phlix-plugin-phantom-mint", "phlix-plugin-phantom-mint-theme"]
+];
 # Repo basename; the optional trailing slash is stripped BEFORE capture so a
 # "repo/" form (legal under REPO_RE) can never capture null and slip past.
 def repo_basename: sub("/$"; "") | capture("/(?<b>[^/]+)$").b;
@@ -106,6 +131,18 @@ def repo_basename: sub("/$"; "") | capture("/(?<b>[^/]+)$").b;
 | ($p | sort_by([.name, (if .version == "dev" then 1 else 0 end), .version])) as $sorted
 | ([$p | group_by(.name)[] | select(length > 2) | .[0].name]) as $overcap
 | ([$p[] | [.name, (.channel // (if .version == "dev" then "dev" else "release" end))]]) as $twinKeys
+| ([ ($p | map(.name) | unique) as $names
+    | range(0; ($names | length) - 1) as $i
+    | range($i + 1; $names | length) as $j
+    | [$names[$i], $names[$j]]
+    | select(
+        (.[0] as $a | .[1] as $b
+         | ($b | startswith($a))
+         or ($a | startswith($b))
+         or (($a | gsub("[-_]"; "")) == ($b | gsub("[-_]"; "")))))
+  ]) as $nearPairs
+| ($nearPairs | map(select(. as $pair
+    | ((NEAR_DUP_ALLOWLIST | map(sort) | any(. == ($pair | sort))) | not)))) as $unlistedNear
 | if $p != $sorted then
     "ERROR: plugins.json is not sorted canonically (name asc, dev last within name; version tie-break).\n  got:  \($pairs | tostring)\n  want: " + (($sorted | map([.name, .version])) | tostring)
     | halt_error(1)
@@ -121,6 +158,10 @@ def repo_basename: sub("/$"; "") | capture("/(?<b>[^/]+)$").b;
     "ERROR: duplicate (name, channel) pair(s) — every name must resolve to at most ONE row per channel (channel explicit or implied by version): "
     + ([$twinKeys[] | select(. as $tc | ([$twinKeys[] | select(. == $tc)] | length) > 1)] | unique | tostring)
     | halt_error(1)
+  elif ($unlistedNear | length) > 0 then
+    "ERROR: near-duplicate name pair(s) — one name is a PREFIX of the other or the two collide after '-'/'_' hyphen-fold; every pair needs an owner-ruled NEAR_DUP_ALLOWLIST entry (mirrored in scripts/admission-allowlist.json .near_duplicate): "
+    + ($unlistedNear | map(join(" <-> ")) | join(", "))
+    | halt_error(1)
   else
-    "OK: \($pairs | length) entries — valid JSON, canonical order (name, dev-last within name, version tie-break), schema-shape mirror clean (incl. dev-never-verified and channel consistency), no duplicate (name, version) pairs, name matches repo basename (NAME_BASENAME_OVERRIDES consulted), no name exceeds the two-entry cap (one release + one dev), and (name, channel) pairs are unique."
+    "OK: \($pairs | length) entries — valid JSON, canonical order (name, dev-last within name, version tie-break), schema-shape mirror clean (incl. dev-never-verified and channel consistency), no duplicate (name, version) pairs, name matches repo basename (NAME_BASENAME_OVERRIDES consulted), no name exceeds the two-entry cap (one release + one dev), (name, channel) pairs are unique, and no unallowlisted near-duplicate (prefix-containment or hyphen-fold) name pair."
   end

@@ -40,11 +40,15 @@ in the README and enforced by CI:
     pre-push/re-gate); every law it enforces — canonical order, unique
     (name, version) pairs, dev-never-verified, channel/version agreement and
     unique (name, channel) pairs, ref/sha/version shapes, the
-    name/repo-basename cross-check and the at-most-twice-per-name cap — is
+    name/repo-basename cross-check, the at-most-twice-per-name cap and the
+    unallowlisted near-duplicate name-pair tripwire — is
     pinned to actually REJECT a one-law mutation of an otherwise-valid
     catalog, plain jq on the same command line CI pins. A silently dead arm
     ships poisoned bytes, and bot pushes never re-trigger CI, so the refusals
-    need their own coverage — see TestCatalogGateNegative
+    need their own coverage — see TestCatalogGateNegative; the near-duplicate
+    arm (prefix containment or '-'/'_' hyphen-fold, phlix-plugins-019) and its
+    two-view exemption ledger (gate NEAR_DUP_ALLOWLIST + admission-allowlist
+    .near_duplicate) are pinned by TestNearDuplicateGateLaw
 """
 import base64
 import copy
@@ -2337,12 +2341,18 @@ class TestAdmissionAllowlist:
         (state / f"tagged_name_{name}.txt").write_text("v9.9.9\n")
 
     def test_admission_allowlist_artifact_shape(self, repo_root, plugins):
-        """The committed allowlist parses as {admit, pending, retired} arrays of
-        regex-valid names; admit is sorted; pending is disjoint from admit and
-        retired; every cataloged name is admitted (the catalog may never carry a
-        name the gate would partition out — that is the fail-closed mirror)."""
+        """The committed allowlist parses as {admit, pending, retired,
+        near_duplicate}; the first three are arrays of regex-valid names, admit
+        is sorted, pending is disjoint from admit and retired; every cataloged
+        name is admitted (the catalog may never carry a name the gate would
+        partition out — that is the fail-closed mirror). .near_duplicate is the
+        owner-ruled exemption ledger (phlix-plugins-019 / S-registry-17): a list
+        of {"pair": [a, b], "ruling": text} objects with NAME_RE-valid names in
+        ascending order, a non-empty ruling, the list itself sorted by pair and
+        pair-unique — the data mirror of NEAR_DUP_ALLOWLIST in the gate, kept in
+        lockstep by test_admission_near_duplicate_views_cannot_drift."""
         data = json.loads((repo_root / "scripts/admission-allowlist.json").read_text())
-        assert set(data) == {"admit", "pending", "retired"}
+        assert set(data) == {"admit", "pending", "retired", "near_duplicate"}
         for key in ("admit", "pending", "retired"):
             entries = data[key]
             assert isinstance(entries, list), f".{key} must be an array"
@@ -2357,6 +2367,29 @@ class TestAdmissionAllowlist:
         names = {entry["name"] for entry in plugins}
         assert names <= set(data["admit"]), \
             f"cataloged names missing from .admit: {sorted(names - set(data['admit']))}"
+        # .near_duplicate: each row is a ruled, canonically ordered name couple.
+        rows = data["near_duplicate"]
+        assert isinstance(rows, list), ".near_duplicate must be an array"
+        seen_pairs = []
+        for row in rows:
+            assert isinstance(row, dict) and set(row) == {"pair", "ruling"}, \
+                f".near_duplicate row must be {{pair, ruling}}: {row!r}"
+            pair = row["pair"]
+            assert isinstance(pair, list) and len(pair) == 2, \
+                f".near_duplicate pair must be two names: {row!r}"
+            for entry in pair:
+                assert isinstance(entry, str) and self.NAME_RE.fullmatch(entry), \
+                    f".near_duplicate pair carries invalid repo name {entry!r}"
+            assert pair[0] != pair[1], f"self-pair is not a couple: {row!r}"
+            assert pair == sorted(pair), \
+                f".near_duplicate pair must be in ascending order: {pair!r}"
+            assert isinstance(row["ruling"], str) and row["ruling"].strip(), \
+                f"every exemption needs a non-empty ruling: {row!r}"
+            seen_pairs.append(pair)
+        assert seen_pairs == sorted(seen_pairs), \
+            ".near_duplicate must be sorted by pair (review-diffable)"
+        assert len({tuple(p) for p in seen_pairs}) == len(seen_pairs), \
+            ".near_duplicate pairs must be unique"
 
     def test_admission_unlisted_repo_never_enters_plugins_json(self, wf, plugins, tmp_path):
         """THE core law (phlix-plugins-001): a repo carrying the topic but not on
@@ -3120,3 +3153,216 @@ class TestChannelSeparation:
         result = TestCatalogGateNegative._run_gate(repo_root, path)
         assert result.returncode != 0 and "duplicate (name, channel)" in result.stderr, (
             f"two release rows must fall to the (name, channel) arm: stderr={result.stderr!r}")
+
+
+class TestNearDuplicateGateLaw:
+    """(phlix-plugins-019 / S-registry-17) The near-duplicate tripwire: two
+    DISTINCT catalog names collide when one is a PREFIX of the other (the
+    squatter shape — 'phlix-plugin-trakt2' beside 'phlix-plugin-trakt') or when
+    they become equal after stripping '-'/'_' (the hyphen-fold shape —
+    'phlix-plugin-foo-bar' vs 'phlix-plugin-foobar'). An unallowlisted couple
+    must RED the shipped gate, each name listed in the refusal, and every
+    exemption must be a ruled pair carried in lockstep by BOTH views:
+    NEAR_DUP_ALLOWLIST in scripts/catalog-gate.jq (the executable law) and
+    .near_duplicate in scripts/admission-allowlist.json (the owner ledger the
+    README rulings feed). Pair counting runs over distinct-NAME couples, so
+    unrelated siblings (trakt2 vs trakt3) never collide on someone else's
+    prefix."""
+
+    GATE_DEF_NEEDLE = 'def NEAR_DUP_ALLOWLIST: ['
+    NEAR_DUP_DEF_RE = re.compile(r"def NEAR_DUP_ALLOWLIST: (\[.*?\]);", re.DOTALL)
+    MINT_PAIR = ["phlix-plugin-phantom-mint", "phlix-plugin-phantom-mint-theme"]
+
+    @staticmethod
+    def _catalog(plugins):
+        """Canonical order per the gate's own sort law (name ascending, dev last
+        within a name); every fixture here is release-only, so plain name
+        order is already canonical — the ordering arm must never pre-empt the
+        near-duplicate arm under test."""
+        return {"schemaVersion": 2,
+                "name": "Phlix Plugin Catalog (near-duplicate law probes)",
+                "plugins": plugins}
+
+    @classmethod
+    def _write(cls, tmp_path, plugins):
+        path = tmp_path / "plugins.json"
+        path.write_text(json.dumps(cls._catalog(plugins)))
+        return path
+
+    def _run_gate_on(self, repo_root, tmp_path, plugins):
+        return TestCatalogGateNegative._run_gate(repo_root, self._write(tmp_path, plugins))
+
+    @staticmethod
+    def _hyphen_fold(name):
+        return re.sub("[-_]", "", name)
+
+    def _near_pairs(self, names):
+        """Independent re-implementation of the law's SCAN half, over
+        DISTINCT names in ascending order: prefix containment either way, or
+        hyphen-fold equality."""
+        ordered = sorted(set(names))
+        found = []
+        for i in range(len(ordered) - 1):
+            for j in range(i + 1, len(ordered)):
+                a, b = ordered[i], ordered[j]
+                if b.startswith(a) or a.startswith(b) \
+                        or self._hyphen_fold(a) == self._hyphen_fold(b):
+                    found.append([a, b])
+        return found
+
+    def test_near_dup_squatter_prefix_pair_is_refused(self, repo_root, tmp_path):
+        """A fresh 'phlix-plugin-trakt2' squatting on the shipped
+        'phlix-plugin-trakt' is refused outright — nothing about the catalog
+        otherwise moved."""
+        plugins = [
+            _gate_neg_entry("phlix-plugin-alpha", "1.0.0"),
+            _gate_neg_entry("phlix-plugin-trakt", "1.0.0"),
+            _gate_neg_entry("phlix-plugin-trakt2", "1.0.0"),
+        ]
+        result = self._run_gate_on(repo_root, tmp_path, plugins)
+        assert result.returncode != 0, (
+            f"prefix-containment pair must be refused: stdout={result.stdout!r}")
+        assert "near-duplicate" in result.stderr, result.stderr
+        assert "phlix-plugin-trakt <-> phlix-plugin-trakt2" in result.stderr, result.stderr
+        assert "phlix-plugin-alpha" not in result.stderr.split("near-duplicate")[-1], \
+            "the refusal names only the colliding couple"
+
+    def test_near_dup_hyphen_fold_pair_is_refused(self, repo_root, tmp_path):
+        """'phlix-plugin-foo-bar' vs 'phlix-plugin-foobar' is not a prefix
+        containment in either direction — the '-'/'_' fold arm owns it, and it
+        must refuse with both names named."""
+        plugins = [
+            _gate_neg_entry("phlix-plugin-alpha", "1.0.0"),
+            _gate_neg_entry("phlix-plugin-foo-bar", "1.0.0"),
+            _gate_neg_entry("phlix-plugin-foobar", "1.0.0"),
+        ]
+        # Ordering fixture: neither name prefixes the other; '-' sorts before
+        # letters, so the fixture is already canonically ordered and only the
+        # fold law can fire here.
+        assert not "phlix-plugin-foobar".startswith("phlix-plugin-foo-bar")
+        result = self._run_gate_on(repo_root, tmp_path, plugins)
+        assert result.returncode != 0, (
+            f"hyphen-fold pair must be refused: stdout={result.stdout!r}")
+        assert "near-duplicate" in result.stderr, result.stderr
+        assert "phlix-plugin-foo-bar <-> phlix-plugin-foobar" in result.stderr, result.stderr
+
+    def test_near_dup_triple_lists_exactly_the_prefix_couples(self, repo_root, tmp_path):
+        """trakt / trakt2 / trakt3: each SUFFIXED name collides with the shared
+        PREFIX only — trakt2 vs trakt3 are unrelated siblings and must never be
+        reported as a couple."""
+        plugins = [
+            _gate_neg_entry("phlix-plugin-trakt", "1.0.0"),
+            _gate_neg_entry("phlix-plugin-trakt2", "1.0.0"),
+            _gate_neg_entry("phlix-plugin-trakt3", "1.0.0"),
+        ]
+        result = self._run_gate_on(repo_root, tmp_path, plugins)
+        assert result.returncode != 0, (
+            f"two unallowlisted couples must be refused: stdout={result.stdout!r}")
+        assert "phlix-plugin-trakt <-> phlix-plugin-trakt2" in result.stderr, result.stderr
+        assert "phlix-plugin-trakt <-> phlix-plugin-trakt3" in result.stderr, result.stderr
+        assert "phlix-plugin-trakt2 <-> phlix-plugin-trakt3" not in result.stderr, \
+            f"sibling suffixes are not a couple: {result.stderr!r}"
+
+    def test_near_dup_allowlisted_mint_pair_passes(self, repo_root, tmp_path):
+        """The one owner-ruled couple ships allowlisted: a catalog exercising
+        the phantom-mint pair must stay GREEN — the law exempts ruled pairs,
+        it does not ban the shape outright."""
+        plugins = [
+            _gate_neg_entry("phlix-plugin-alpha", "1.0.0"),
+            _gate_neg_entry("phlix-plugin-phantom-mint", "1.0.0"),
+            _gate_neg_entry("phlix-plugin-phantom-mint-theme", "1.0.0"),
+        ]
+        result = self._run_gate_on(repo_root, tmp_path, plugins)
+        assert result.returncode == 0, (
+            f"allowlisted couple must pass (exit {result.returncode}): {result.stderr}")
+        assert "OK: 3 entries" in result.stdout, result.stdout
+
+    def test_near_dup_teeth_empty_allowlist_reeves_the_mint_pair(self, repo_root, tmp_path):
+        """Both teeth directions against a tmp copy of the shipped gate: with
+        NEAR_DUP_ALLOWLIST emptied, the mint fixture goes RED — the exemption
+        entry, not an accident of ordering, is what keeps it shipped."""
+        gate_text = (repo_root / "scripts/catalog-gate.jq").read_text()
+        assert self.GATE_DEF_NEEDLE in gate_text, "gate def needle drifted"
+        variant = re.sub(
+            r"def NEAR_DUP_ALLOWLIST: \[.*?\];",
+            "def NEAR_DUP_ALLOWLIST: [];",
+            gate_text, count=1, flags=re.DOTALL)
+        assert "def NEAR_DUP_ALLOWLIST: [];" in variant, "def rewrite did not take"
+        gate = tmp_path / "scripts" / "catalog-gate.jq"
+        gate.parent.mkdir()
+        gate.write_text(variant)
+        path = self._write(tmp_path, [
+            _gate_neg_entry("phlix-plugin-phantom-mint", "1.0.0"),
+            _gate_neg_entry("phlix-plugin-phantom-mint-theme", "1.0.0"),
+        ])
+        result = TestCatalogGateNegative._run_gate(tmp_path, path)
+        assert result.returncode != 0 and "near-duplicate" in result.stderr, (
+            f"emptying the allowlist must reeve the ruled couple: "
+            f"rc={result.returncode} stdout={result.stdout!r} stderr={result.stderr!r}")
+
+    def test_near_dup_teeth_trakt_couple_passes_when_listed(self, repo_root, tmp_path):
+        """The other tooth: LISTING the trakt squatter couple in the def makes
+        the same fixture GREEN — the allowlist is load-bearing input to the
+        arm, and a future owner ruling can admit a couple exactly this way."""
+        gate_text = (repo_root / "scripts/catalog-gate.jq").read_text()
+        assert self.GATE_DEF_NEEDLE in gate_text, "gate def needle drifted"
+        variant = re.sub(
+            r"def NEAR_DUP_ALLOWLIST: \[.*?\];",
+            'def NEAR_DUP_ALLOWLIST: [\n  ["phlix-plugin-trakt", "phlix-plugin-trakt2"]\n];',
+            gate_text, count=1, flags=re.DOTALL)
+        assert '"phlix-plugin-trakt"' in variant, "def rewrite did not take"
+        gate = tmp_path / "scripts" / "catalog-gate.jq"
+        gate.parent.mkdir()
+        gate.write_text(variant)
+        path = self._write(tmp_path, [
+            _gate_neg_entry("phlix-plugin-alpha", "1.0.0"),
+            _gate_neg_entry("phlix-plugin-trakt", "1.0.0"),
+            _gate_neg_entry("phlix-plugin-trakt2", "1.0.0"),
+        ])
+        result = TestCatalogGateNegative._run_gate(tmp_path, path)
+        assert result.returncode == 0, (
+            f"listing the couple must admit it (exit {result.returncode}): {result.stderr}")
+        assert "OK: 3 entries" in result.stdout, result.stdout
+
+    def test_admission_near_duplicate_views_cannot_drift(self, repo_root):
+        """Lockstep law: the executable def and the owner ledger are the SAME
+        set of couples, parsed from the shipped artifacts — a ruling written
+        into one view but not the other is caught here (the PHP updater reads
+        only admit/pending/retired, so drift would otherwise be invisible to
+        CI until a human noticed which file lies)."""
+        gate_text = (repo_root / "scripts/catalog-gate.jq").read_text()
+        match = self.NEAR_DUP_DEF_RE.search(gate_text)
+        assert match is not None, "NEAR_DUP_ALLOWLIST def not found in the shipped gate"
+        gate_pairs = {tuple(sorted(pair)) for pair in json.loads(match.group(1))}
+        admission = json.loads(
+            (repo_root / "scripts/admission-allowlist.json").read_text())
+        ledger_pairs = {tuple(sorted(row["pair"])) for row in admission["near_duplicate"]}
+        assert gate_pairs == ledger_pairs, (
+            f"gate view {sorted(gate_pairs)} drifted from the owner ledger "
+            f"{sorted(ledger_pairs)}")
+        # Non-vacuity: the ledger is genuinely the phantom-mint ruling, and it
+        # really is a collision per the scan half (a drift of BOTH views to
+        # empty would keep this test honest, not silently green).
+        assert {tuple(self.MINT_PAIR)} <= gate_pairs, (
+            "the ruled phantom-mint couple must be present in the gate view")
+        assert self._near_pairs(self.MINT_PAIR) == [self.MINT_PAIR], \
+            "the ruled couple must satisfy the law's own scan predicate"
+
+    def test_near_dup_live_catalog_frontier_is_the_allowlist(self, repo_root):
+        """The shipped catalog must sit precisely on the ruled exemption
+        frontier: scanning the live names with the law's predicate reproduces
+        exactly NEAR_DUP_ALLOWLIST — no unallowlisted near-duplicate ships in
+        plugins.json, and no allowlist entry outlives a real collision (the
+        bare phantom-mint row disappearing later must prune its exemption
+        in the same wave, per the README ruling's hand-remove step)."""
+        plugins = json.loads((repo_root / "plugins.json").read_text())["plugins"]
+        live_pairs = self._near_pairs([entry["name"] for entry in plugins])
+        gate_text = (repo_root / "scripts/catalog-gate.jq").read_text()
+        match = self.NEAR_DUP_DEF_RE.search(gate_text)
+        assert match is not None, "NEAR_DUP_ALLOWLIST def not found in the shipped gate"
+        allowed = {tuple(sorted(pair)) for pair in json.loads(match.group(1))}
+        assert {tuple(pair) for pair in live_pairs} == allowed, (
+            f"live collisions {live_pairs} drifted from the allowlist "
+            f"{sorted(allowed)} — every new near-duplicate is an owner decision")
+        assert {tuple(self.MINT_PAIR)} == {tuple(pair) for pair in live_pairs}, \
+            "fixture expectation: the mint couple is the ONE live collision"

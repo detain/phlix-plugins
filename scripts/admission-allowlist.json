@@ -23,5 +23,11 @@
     "phlix-plugin-volcanic-ember-theme"
   ],
   "pending": [],
-  "retired": []
+  "retired": [],
+  "near_duplicate": [
+    {
+      "pair": ["phlix-plugin-phantom-mint", "phlix-plugin-phantom-mint-theme"],
+      "ruling": "owner ruling 2026-11-12 per README 'Phantom Mint duplicate' — the bare phlix-plugin-phantom-mint is retired in favor of phlix-plugin-phantom-mint-theme; the bare row persists in plugins.json only while its repo is still discovered, hand-prune later. Gate mirror: NEAR_DUP_ALLOWLIST in scripts/catalog-gate.jq (review phlix-plugins-019 / S-registry-17)."
+    }
+  ]
 }
