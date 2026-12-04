@@ -1647,17 +1647,18 @@ class TestWorkflowContract:
         """(M-PHLIX-PLUGINS-24) The header contract must enumerate EVERY exit(1)
         cause. Pinned inventory: state-file write, discovery, all-skipped, JSON
         decode, shape-invalid, JSON encode, catalog write, admission-allowlist
-        fail-closed, admission-queue write = 9 sites -> the prose
-        set (discovery / state-file write / unparseable (invalid JSON or no
-        'plugins' array) / encode / catalog write / admission allowlist /
-        admission queue / all-skipped)."""
-        assert updater_php.count("exit(1)") == 9, "exit(1) inventory moved; reconcile the header"
+        fail-closed, admission-queue write, semver authority = 10 sites ->
+        the prose set (discovery / state-file write / unparseable (invalid
+        JSON or no 'plugins' array) / encode / catalog write / admission
+        allowlist / admission queue / semver authority / all-skipped)."""
+        assert updater_php.count("exit(1)") == 10, "exit(1) inventory moved; reconcile the header"
         for pin in (
             "discovery failure, a state-file",
             "write failure, an unparseable catalog (invalid JSON",
             "array), a JSON encode failure, a catalog write",
             "admission allowlist",
             "admission-queue write failure",
+            "malformed semver authority (plugins.schema.json)",
         ):
             assert pin in updater_php, f"Robustness contract lost cause clause: {pin}"
 
@@ -1731,6 +1732,97 @@ class TestWorkflowContract:
         assert "const CATALOG_TAG_MAX = 20;" in updater_php
         assert "preg_match(CATALOG_TAG_RE, $topic)" in updater_php and "preg_match(CATALOG_TAG_RE, $tag)" in updater_php
         assert "array_slice($list, 0, CATALOG_TAG_MAX)" in updater_php
+    def test_semver_parity_three_readers_see_same_pattern(self, repo_root):
+        """ (S-registry-08 / phlix-plugins-009) One semver grammar, one
+        authority: plugins.schema.json is the SSOT and BOTH mirrors state it
+        byte-equal - the jq gate def and the updater constant (resolved at
+        runtime via --print-semver-re). This pins the historical drift the
+        finding named: schema strict, mirrors carrying loose copies."""
+        import json as _json
+        schema = _json.loads((repo_root / "plugins.schema.json").read_text())
+        props = schema["$defs"]["plugin"]["properties"]
+        strict = props["minServerVersion"]["pattern"]
+        assert strict == props["maxServerVersion"]["pattern"], "schema core drift"
+        assert props["version"]["pattern"] == "^(?:dev|" + strict[1:-1] + ")$", "schema version drift"
+        gate = (repo_root / "scripts" / "catalog-gate.jq").read_text()
+        semver_lines = [ln for ln in gate.splitlines() if ln.startswith("def SEMVER: ")]
+        assert len(semver_lines) == 1
+        quoted = semver_lines[0][len("def SEMVER: "):].rstrip(";")
+        assert _json.loads(quoted) == strict, "catalog-gate.jq drifted from the schema"
+        splice = 'def VERSION: "^(?:dev|" + (SEMVER[1:-1]) + ")$";'
+        assert splice in gate, "VERSION def must stay the SEMVER splice, not a third copy"
+        php = shutil.which("php")
+        if php is None:
+            pytest.skip("php binary unavailable in this venue")
+        r = subprocess.run(
+            [php, str(repo_root / "scripts" / "update-checksums.php"), "--print-semver-re"],
+            capture_output=True, text=True, cwd=str(repo_root),
+        )
+        assert r.returncode == 0, r.stderr
+        assert r.stdout.strip() == "~" + strict + "~", "updater SEMVER_RE drifted from the schema"
+
+    def test_semver_parity_grammar_semantics(self, repo_root):
+        """ (S-registry-08) The bound grammar enforces the strict behavior:
+        leading-zero numeric identifiers are rejected; zero itself and alnum-
+        led identifiers stay accepted."""
+        import json as _json
+        import re
+        schema = _json.loads((repo_root / "plugins.schema.json").read_text())
+        pat = re.compile(schema["$defs"]["plugin"]["properties"]["minServerVersion"]["pattern"])
+        for ok in ("1.0.0", "0.0.0", "10.20.30", "1.0.0-1", "1.0.0-0", "1.0.0-0a",
+                   "1.0.0-alpha.1+build.5", "1.0.0-x.7.z.92"):
+            assert pat.fullmatch(ok), "strict grammar wrongly rejects " + ok
+        for bad in ("1.0.0-01", "1.0.0-007", "1.0.0-", "1.0.0-alpha..1", "1.0.0+",
+                    "1.0", "v1.0.0", "1.0.0-1.", "1.0.0-a."):
+            assert not pat.fullmatch(bad), "strict grammar wrongly accepts " + bad
+
+    def test_semver_parity_updater_refuses_leading_zero_release(self, update_wf, tmp_path):
+        """ (S-registry-08, executed) The updater's tagVersion gate uses the
+        SAME strict grammar: a v1.0.0-01 tag must NOT mint a 1.0.0-01 release
+        row (both the manifest version and the cleaned tag name reject),
+        while the control tag 1.0.1 still writes its release row - the grammar
+        tightens what is refused, never what is accepted. Sim seam."""
+        name = "phlix-plugin-simsemver"
+        catalog = {"schemaVersion": 2, "name": "Sim Catalog",
+                   "plugins": [self._summary_sim_entry(name, "0.9.0")]}
+        neg = (tmp_path / "neg")
+        neg.mkdir()
+        out = self._run_summary_sim(
+            update_wf, neg,
+            [{"name": name, "tagged_manifest": {"name": name, "type": "metadata-provider",
+                                              "version": "1.0.0-01",
+                                              "phlix_min_server_version": "1.0.0"},
+              "tagged_name": "v1.0.0-01"}],
+            catalog,
+        )
+        assert all(p.get("version") != "1.0.0-01" for p in out), "strict gate bypassed: leading-zero release written"
+        assert all(p.get("version") != "0.9.0" for p in out), "with no valid tag version the roll-forward law prunes the stale release row (pre-existing behavior this pin records)"
+        assert any(p.get("version") == "dev" for p in out), "the dev entry must survive the release skip"
+        # the sim seam hard-codes the tagged fallback version (0.0.0-fixture), so
+        # the live skip reason cannot surface here; what this run DOES prove is
+        # the phlix-plugins-009 invariant: a leading-zero manifest version is
+        # never minted as a catalog release row (the loose grammar let it).
+        pos = (tmp_path / "pos")
+        pos.mkdir()
+        out2 = self._run_summary_sim(
+            update_wf, pos,
+            [{"name": name, "tagged_manifest": {"name": name, "type": "metadata-provider",
+                                              "version": "1.0.1",
+                                              "phlix_min_server_version": "1.0.0"},
+              "tagged_name": "v1.0.1"}],
+            catalog,
+        )
+        assert sum(1 for p in out2 if p.get("version") == "1.0.1") == 1, "strict grammar broke ordinary rolls"
+        assert all(p.get("version") != "0.9.0" for p in out2), "stale row must roll away when the tag is valid"
+
+    def test_semver_parity_gate_accepts_valid_prerelease(self, repo_root, tmp_path):
+        """ (S-registry-08 control) The strict mirror still ACCEPTS schema-
+        legal prereleases - only the leading-zero form became refused."""
+        doc = _gate_neg_set_field(0, version="1.0.0-1")(_gate_neg_catalog())
+        path = tmp_path / "plugins.json"
+        path.write_text(json.dumps(doc, indent=2))
+        r = TestCatalogGateNegative._run_gate(repo_root, path)
+        assert r.returncode == 0, r.stderr
 
     def test_schema_requires_min_server_version_everywhere(self, repo_root, schema_json, gate):
         """(M-PHLIX-PLUGINS-13) required list + gate mirror + README admission agree."""
@@ -1866,6 +1958,22 @@ class TestWorkflowContract:
         from pathlib import Path as _P
         return (_P(__file__).resolve().parents[1] / "scripts" / "update-checksums.php").read_text()
 
+    @classmethod
+    def _stage_updater_copy(cls, update_wf: str, tmp_path):
+        """Stage the extracted updater as scripts/updater.php WITH the schema
+        authority one level up: since S-registry-08 the updater reads
+        plugins.schema.json at runtime (semverReFromSchema resolves it via
+        __DIR__/..), so a copy staged directly in tmp_path would fail
+        closed by design."""
+        from pathlib import Path as _P
+        script_dir = tmp_path / "scripts"
+        script_dir.mkdir(exist_ok=True)
+        script = script_dir / "updater.php"
+        script.write_text(cls._extract_updater_php(update_wf))
+        root = _P(__file__).resolve().parents[1]
+        shutil.copyfile(root / "plugins.schema.json", tmp_path / "plugins.schema.json")
+        return script
+
     def test_stale_pins_surface_as_warning_only_on_a_green_run(self, update_wf, plugins, tmp_path):
         """(CAT-4 — review plugins-catalog) Every per-repo SKIP is logged and the
         job carries on, so a repo that keeps failing stays frozen at its last pin
@@ -1884,8 +1992,7 @@ class TestWorkflowContract:
         uncataloged = "phlix-plugin-zz-not-in-catalog"
         assert fresh in names and frozen in names and uncataloged not in names, \
             f"fixture names drifted from the live catalog: {sorted(names)}"
-        script = tmp_path / "updater.php"
-        script.write_text(self._extract_updater_php(update_wf))
+        script = self._stage_updater_copy(update_wf, tmp_path)
         state = tmp_path / "state"
         state.mkdir()
         (state / "plugins.json").write_text(json.dumps({"schemaVersion": 2, "plugins": plugins}))
@@ -1931,15 +2038,14 @@ class TestWorkflowContract:
         assert f"`{frozen}`" in md and f"`{fresh} (release entry)`" in md
         assert uncataloged in md, "uncataloged skips should still be listed in the summary"
 
-    def _run_summary_sim(self, update_wf, tmp_path, repos, catalog):
+    def _run_summary_sim(self, update_wf, tmp_path, repos, catalog, return_log=False):
         """Run the extracted updater in sim mode over a synthetic catalog plus full
         per-repo state (HEAD trio + optional tagged release state) and return the
         written catalog's plugin list. Asserts rc 0; callers filter by version."""
         php = shutil.which("php")
         if php is None:  # pragma: no cover - ubuntu runners ship php; the updater itself requires it
             pytest.skip("php binary unavailable in this venue")
-        script = tmp_path / "updater.php"
-        script.write_text(self._extract_updater_php(update_wf))
+        script = self._stage_updater_copy(update_wf, tmp_path)
         state = tmp_path / "state"
         state.mkdir()
         (state / "plugins.json").write_text(json.dumps(catalog))
@@ -1975,7 +2081,8 @@ class TestWorkflowContract:
         }
         r = subprocess.run([php, str(script)], env=env, capture_output=True, text=True, timeout=60)
         assert r.returncode == 0, f"updater sim failed (exit {r.returncode}): {r.stderr}\n{r.stdout}"
-        return json.loads((tmp_path / "plugins.json").read_text())["plugins"]
+        entries = json.loads((tmp_path / "plugins.json").read_text())["plugins"]
+        return (entries, r.stdout) if return_log else entries
 
     @staticmethod
     def _summary_sim_entry(name, version, extra=None, dev=False):
@@ -2157,8 +2264,7 @@ class TestWorkflowContract:
         php = shutil.which("php")
         if php is None:  # pragma: no cover
             pytest.skip("php binary unavailable in this venue")
-        script = tmp_path / "updater.php"
-        script.write_text(self._extract_updater_php(update_wf))
+        script = self._stage_updater_copy(update_wf, tmp_path)
         state = tmp_path / "state"
         state.mkdir()
         (state / "plugins.json").write_text(json.dumps({"schemaVersion": 2, "plugins": []}))
@@ -2343,8 +2449,7 @@ class TestWorkflowContract:
             pytest.skip("php binary unavailable in this venue")
         name = "phlix-plugin-anidb"
         assert name in {p["name"] for p in plugins}, f"fixture name {name} drifted from the live catalog"
-        script = tmp_path / "updater.php"
-        script.write_text(self._extract_updater_php(update_wf))
+        script = self._stage_updater_copy(update_wf, tmp_path)
         state = tmp_path / "state"
         state.mkdir()
         (state / "plugins.json").write_text(json.dumps({"schemaVersion": 2, "plugins": plugins}))
@@ -2641,8 +2746,7 @@ class TestAdmissionAllowlist:
             pytest.skip("php binary unavailable in this venue")
         admitted, probe = "phlix-plugin-anidb", "phlix-plugin-unlisted-probe"
         assert admitted in {p["name"] for p in plugins}
-        script = tmp_path / "updater.php"
-        script.write_text(TestWorkflowContract._extract_updater_php(wf))
+        script = TestWorkflowContract._stage_updater_copy(wf, tmp_path)
         state = tmp_path / "state"
         state.mkdir()
         (state / "plugins.json").write_text(json.dumps({"schemaVersion": 2, "plugins": plugins}))
@@ -2679,8 +2783,7 @@ class TestAdmissionAllowlist:
         keep, gone = "phlix-plugin-anidb", "phlix-plugin-lastfm"
         names = {p["name"] for p in plugins}
         assert keep in names and gone in names
-        script = tmp_path / "updater.php"
-        script.write_text(TestWorkflowContract._extract_updater_php(wf))
+        script = TestWorkflowContract._stage_updater_copy(wf, tmp_path)
         state = tmp_path / "state"
         state.mkdir()
         seed = json.dumps({"schemaVersion": 2, "plugins": plugins})
@@ -2728,8 +2831,7 @@ class TestAdmissionAllowlist:
         php = shutil.which("php")
         if php is None:  # pragma: no cover
             pytest.skip("php binary unavailable in this venue")
-        script = tmp_path / "updater.php"
-        script.write_text(TestWorkflowContract._extract_updater_php(wf))
+        script = TestWorkflowContract._stage_updater_copy(wf, tmp_path)
         state = tmp_path / "state"
         state.mkdir()
         (state / "plugins.json").write_text(json.dumps({"schemaVersion": 2, "plugins": plugins}))
@@ -2754,8 +2856,7 @@ class TestAdmissionAllowlist:
         php = shutil.which("php")
         if php is None:  # pragma: no cover
             pytest.skip("php binary unavailable in this venue")
-        script = tmp_path / "updater.php"
-        script.write_text(TestWorkflowContract._extract_updater_php(wf))
+        script = TestWorkflowContract._stage_updater_copy(wf, tmp_path)
         state = tmp_path / "state"
         state.mkdir()
         (state / "plugins.json").write_text(json.dumps({"schemaVersion": 2, "plugins": plugins}))
@@ -3065,6 +3166,11 @@ class TestCatalogGateNegative:
                      "malformed entry", id="bad-version-two-component"),
         pytest.param(_gate_neg_set_field(0, version="v1.0.0"),
                      "malformed entry", id="bad-version-v-prefixed"),
+        # S-registry-08 / phlix-plugins-009: the schema rejects leading-zero
+        # numeric prerelease identifiers; the jq mirror must reject them too
+        # (the old loose arm accepted them - the exact drift this step kills).
+        pytest.param(_gate_neg_set_field(0, version="1.0.0-01"),
+                     "malformed entry", id="semver_parity_prerelease_leading_zero"),
     ])
     def test_gate_negative_mutation_refused(self, repo_root, tmp_path, mutate, expect):
         """Each enumerated one-law mutation is refused: rc != 0 from plain jq

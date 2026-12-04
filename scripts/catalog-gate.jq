@@ -61,8 +61,15 @@
 # mirror exists so the PHP-first updater can gate without pulling a Node
 # toolchain into its job. Keep both in sync when the schema contract moves
 # (tests/test_catalog.py runs this file against the live catalog as a tripwire).
+#
+# SEMVER below is bound BYTE-FOR-BYTE to plugins.schema.json
+# $defs.plugin.properties.minServerVersion.pattern (S-registry-08 /
+# phlix-plugins-009: the old loose prerelease arm accepted a leading-
+# zero numeric identifier, which the schema rejects). The parity family
+# in tests/test_catalog.py asserts this byte-equality on all three
+# readers; move the schema, move this with it.
 
-def SEMVER: "^(?:0|[1-9]\\d*)\\.(?:0|[1-9]\\d*)\\.(?:0|[1-9]\\d*)(?:-(?:[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*))?(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?$";
+def SEMVER: "^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)(?:-(?:(?:0|[1-9]\\d*|\\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\\.(?:0|[1-9]\\d*|\\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\\+[0-9a-zA-Z-]+(?:\\.[0-9a-zA-Z-]+)*)?$";
 def VERSION: "^(?:dev|" + (SEMVER[1:-1]) + ")$";
 def TYPES: ["metadata-provider","scrobbler","subtitle-provider","notifier","player","integration","ui-theme"];
 def NAME_RE: "^phlix-plugin-[a-z0-9][a-z0-9-]*$";

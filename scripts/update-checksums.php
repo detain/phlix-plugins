@@ -51,8 +51,9 @@ declare(strict_types=1);
 // repo. The script exits 1 only for: discovery failure, a state-file
 // write failure, an unparseable catalog (invalid JSON or no 'plugins'
 // array), a JSON encode failure, a catalog write failure, a missing or
-// malformed admission allowlist, an admission-queue write failure, or a
-// run where every discovered, admitted repo was skipped or failed and
+// malformed admission allowlist, an admission-queue write failure, a missing
+// or malformed semver authority (plugins.schema.json), or a run where every
+// discovered, admitted repo was skipped or failed and
 // nothing was queued for admission. Entries are never removed except
 // stale release entries (same name as a plugin with tags, version != "dev" &&
 // != latest tag version); entries of plugins absent from discovery are never
@@ -73,7 +74,11 @@ const JOB_TIMEOUT_S = 1800;
 // mirror, so the updater can never WRITE a catalog its own gate rejects.
 const CATALOG_TAG_RE = '/^[a-z0-9](?:[a-z0-9._-]{0,48}[a-z0-9])?$/';
 const CATALOG_TAG_MAX = 20;
-const SEMVER_RE = '/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-(?:[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/';
+// SEMVER_RE: sourced AT RUNTIME from plugins.schema.json (S-registry-08 /
+// phlix-plugins-009): the old literal here re-implemented the grammar
+// loosely and drifted. One grammar, one authority. The tilde delimiter
+// is safe: the schema pattern carries neither tilde nor slash.
+define('SEMVER_RE', semverReFromSchema());
 const DEV_VERSION = 'dev';
 const CATALOG_TYPES = [
     'metadata-provider',
@@ -110,6 +115,27 @@ const STATIC_TAG_DENY = [
     'phpunit',
     'codacy',
 ];
+
+// The semver grammar authority: $defs.plugin.properties.minServerVersion
+// .pattern from plugins.schema.json, read at runtime (S-registry-08). The
+// updater must never carry its own re-implementation of the grammar - a
+// second copy is what drifted. Fail-closed: a missing or malformed
+// authority kills the job (exit 1), never a silent fallback. The tilde
+// delimiter is safe: the pattern contains neither tilde nor slash.
+function semverReFromSchema(): string
+{
+    $path = __DIR__ . '/../plugins.schema.json';
+    $raw = is_file($path) ? file_get_contents($path) : false;
+    $schema = $raw === false ? null : json_decode($raw, true);
+    $pattern = is_array($schema)
+        ? ($schema['$defs']['plugin']['properties']['minServerVersion']['pattern'] ?? null)
+        : null;
+    if (!is_string($pattern) || $pattern === '' || @preg_match('~' . $pattern . '~', '1.0.0') !== 1) {
+        fwrite(STDERR, 'FATAL: semver authority missing or malformed: plugins.schema.json' . chr(10));
+        exit(1);
+    }
+    return '~' . $pattern . '~';
+}
 
 function envOr(string $key, string $default): string
 {
@@ -304,12 +330,26 @@ function cleanTagName(string $tagName): string
 
 function semverParts(string $version): ?array
 {
-    // [major, minor, patch, prereleaseIdentifiers|null]; build metadata ignored.
-    if (!preg_match('/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/', $version, $m)) {
+    // [major, minor, patch, prerelease identifiers|null]; build metadata is
+    // ignored. Validation is SOLELY against SEMVER_RE (schema-sourced); the
+    // parsing below is string arithmetic on an already-validated version
+    // string - no second grammar lives in this file (S-registry-08).
+    if (!preg_match(SEMVER_RE, $version)) {
         return null;
     }
-    $prerelease = isset($m[4]) && $m[4] !== '' ? explode('.', $m[4]) : null;
-    return [(int) $m[1], (int) $m[2], (int) $m[3], $prerelease];
+    $core = $version;
+    $plus = strpos($core, '+');
+    if ($plus !== false) {
+        $core = substr($core, 0, $plus);
+    }
+    $prerelease = null;
+    $dash = strpos($core, '-');
+    if ($dash !== false) {
+        $prerelease = explode('.', substr($core, $dash + 1));
+        $core = substr($core, 0, $dash);
+    }
+    $nums = explode('.', $core);
+    return [(int) $nums[0], (int) $nums[1], (int) $nums[2], $prerelease];
 }
 
 function cmpPrereleaseIdentifiers(?array $a, ?array $b): int
@@ -659,6 +699,15 @@ function reattestedVerified(bool $wasVerified, bool $pinMoved, bool $sameVersion
 // ---------------------------------------------------------------------------
 $SIM = null;
 $argvList = isset($argv) && is_array($argv) ? $argv : [];
+// Parity seam (S-registry-08): tests/test_catalog.py asserts the three
+// readers (schema, catalog-gate.jq mirror, this updater) share ONE semver
+// constant - this prints the updater's runtime-resolved pattern
+// without running the pipeline (exit 0).
+if (in_array('--print-semver-re', $argvList, true)) {
+    echo semverReFromSchema(), chr(10);
+    exit(0);
+}
+
 if (in_array('--sim', $argvList, true)) {
     $simOpt = static function (string $flag) use ($argvList): ?string {
         $i = array_search($flag, $argvList, true);
