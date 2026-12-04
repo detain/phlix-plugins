@@ -1316,8 +1316,8 @@ class TestWorkflowContract:
     The codeload-hash law (this repo's own poisoning incident: api.github.com
     tarballs are DIFFERENT bytes for the same commit — review
     phlix-plugins__seceng M-05), the trust-boundary guards (M-04) and the
-    shared catalog gate (M-01) all live in a PHP heredoc / shell step that no
-    test otherwise imports. These tests pin the law text byte-exactly and
+    shared catalog gate (M-01) all live in the updater script (formerly a YAML
+    heredoc) or a shell step that no test otherwise imports. These tests pin the law text byte-exactly and
     re-derive its pure semantics in python, so a refactor cannot silently drop
     them. (review phlix-plugins__seceng M-05)
     """
@@ -1325,6 +1325,10 @@ class TestWorkflowContract:
     @pytest.fixture
     def update_wf(self, repo_root):
         return (repo_root / ".github" / "workflows" / "update-checksums.yml").read_text()
+
+    @pytest.fixture
+    def updater_php(self, repo_root):
+        return (repo_root / "scripts" / "update-checksums.php").read_text()
 
     @pytest.fixture
     def validate_wf(self, repo_root):
@@ -1344,7 +1348,10 @@ class TestWorkflowContract:
         github.com/.../archive/<ref>.tar.gz — the ONLY byte form the
         artifactSha256 contract is computed over. (The updater's local temp-file
         paths carry .tar.gz too — they are filenames, not fetch URLs.)"""
-        for wf in sorted((repo_root / ".github" / "workflows").iterdir()):
+        targets = sorted((repo_root / ".github" / "workflows").iterdir()) + [
+            repo_root / "scripts" / "update-checksums.php",
+        ]
+        for wf in targets:
             for i, line in enumerate(wf.read_text().splitlines(), 1):
                 if ".tar.gz" in line and "http" in line and not self._is_comment(line):
                     assert "archive/" in line, f"{wf.name}:{i}: tarball URL not codeload archive idiom: {line.strip()}"
@@ -1353,26 +1360,29 @@ class TestWorkflowContract:
         """api.github.com may only appear in law-documenting comments — never on a
         line that fetches/consumes a tarball (those bytes hash differently and
         previously poisoned every pin)."""
-        for wf in sorted((repo_root / ".github" / "workflows").iterdir()):
+        targets = sorted((repo_root / ".github" / "workflows").iterdir()) + [
+            repo_root / "scripts" / "update-checksums.php",
+        ]
+        for wf in targets:
             for i, line in enumerate(wf.read_text().splitlines(), 1):
                 if "api.github.com" in line:
                     assert self._is_comment(line), f"{wf.name}:{i}: api.github.com outside a comment: {line.strip()}"
 
-    def test_codeload_law_text_is_carried(self, update_wf):
+    def test_codeload_law_text_is_carried(self, updater_php):
         """The heredoc must keep explaining WHY the codeload form is law."""
-        assert "api.github.com tarball" in update_wf
-        assert "DIFFERENT bytes" in update_wf
+        assert "api.github.com tarball" in updater_php
+        assert "DIFFERENT bytes" in updater_php
 
-    def test_updater_fetch_line_is_byte_pinned(self, update_wf):
+    def test_updater_fetch_line_is_byte_pinned(self, updater_php):
         """The single canonical fetch construction; move it and this test reddens
         — reviewers must see the URL-shape change deliberately."""
-        assert ('''"https://github.com/detain/' . $name . '/archive/' . $sha . '.tar.gz"''') in update_wf
+        assert ('''"https://github.com/detain/' . $name . '/archive/' . $sha . '.tar.gz"''') in updater_php
 
     def test_schema_artifact_digest_describes_the_archive_form(self, schema_json):
         desc = schema_json["$defs"]["plugin"]["properties"]["artifactSha256"]["description"]
         assert "archive/<ref>.tar.gz" in desc
 
-    def test_updater_regex_constants_are_pinned(self, update_wf):
+    def test_updater_regex_constants_are_pinned(self, updater_php):
         """The gates between hostile repo data and shell/URL interpolation, pinned
         byte-for-byte (devops m10: SAFE_BRANCH_RE once missed () and `; a widened
         charset here is a shell-injection surface, never an editorial tweak)."""
@@ -1383,7 +1393,7 @@ class TestWorkflowContract:
             r"const SHA40_RE = '/^[0-9a-f]{40}$/';",
             r"const SHA64_RE = '/^[0-9a-f]{64}$/';",
         ):
-            assert const_line in update_wf, f"missing/bent constant: {const_line}"
+            assert const_line in updater_php, f"missing/bent constant: {const_line}"
 
     def test_branch_name_rejects_shell_metacharacters(self):
         """Behavioural mirror of SAFE_BRANCH_RE: names that could break out of a
@@ -1400,7 +1410,7 @@ class TestWorkflowContract:
         assert "continue-on-error: ${{ github.event_name == 'pull_request' }}" in validate_wf
         assert "continue-on-error: true" not in validate_wf
 
-    def test_trust_boundary_guards_are_carried(self, update_wf):
+    def test_trust_boundary_guards_are_carried(self, updater_php):
         """M-04 guards: effective-URL ownership assertion, org assertion on repo
         metadata, and the compare-API lineage decision (fail-closed)."""
         for marker in (
@@ -1412,9 +1422,9 @@ class TestWorkflowContract:
             "function releaseLineageOk",
             "function reattestedVerified",
         ):
-            assert marker in update_wf, f"trust guard vanished from updater: {marker}"
+            assert marker in updater_php, f"trust guard vanished from updater: {marker}"
 
-    def test_updater_fetch_captures_curl_exit_status(self, update_wf):
+    def test_updater_fetch_captures_curl_exit_status(self, updater_php):
         """(PG-217 — review plugins-catalog__devops #3[m]) A mid-stream disconnect
         after an HTTP 200 header (unauthenticated codeload throttling of shared
         runner IPs) leaves a non-empty file that starts with the gzip magic, so the
@@ -1427,7 +1437,7 @@ class TestWorkflowContract:
         # %{exitcode} also appears in the explanatory comments, so a comment-shaped
         # string survives delete-the-command mutations. Anchor on the real statements.
         fetch_line = next(
-            (line for line in update_wf.splitlines()
+            (line for line in updater_php.splitlines()
              if line.strip().startswith("$rawFetch = trim(") and "curl " in line),
             None,
         )
@@ -1436,18 +1446,18 @@ class TestWorkflowContract:
             "the fetch line no longer writes out curl's exit status alongside the URL"
         )
         guard = "if ($curlExit !== '0') {"
-        assert guard in update_wf, "fetch no longer requires a zero curl exit status"
-        assert "refusing partial bytes" in update_wf, "non-zero-exit refusal path vanished"
+        assert guard in updater_php, "fetch no longer requires a zero curl exit status"
+        assert "refusing partial bytes" in updater_php, "non-zero-exit refusal path vanished"
         # the refusal must return null (never reach hashing) and clean the scratch file
-        i = update_wf.index(guard)
-        j = update_wf.index(HASHING_STATEMENT)
+        i = updater_php.index(guard)
+        j = updater_php.index(HASHING_STATEMENT)
         assert i < j, "the exit-status guard must run BEFORE sha256sum is computed"
-        seg = update_wf[i:j]
+        seg = updater_php[i:j]
         assert "return null" in seg and "@unlink($tarball)" in seg, (
             "non-zero-exit path must drop the file and return null, not fall through"
         )
 
-    def test_updater_fetch_verifies_gzip_stream_integrity_before_hashing(self, update_wf):
+    def test_updater_fetch_verifies_gzip_stream_integrity_before_hashing(self, updater_php):
         """(PG-217 — review plugins-catalog__devops #3[m]) isGzipFile only peeks the
         2-byte magic, so a body truncated AFTER the header still "looks like" gzip.
         A full `gzip -t` decompresses the whole stream and validates the CRC-32 +
@@ -1460,14 +1470,14 @@ class TestWorkflowContract:
         gzip_statement = (
             "$gzStatus = trim((string) shell_exec('gzip -t ' . $tarball . ' 2>/dev/null; echo $?'));"
         )
-        assert gzip_statement in update_wf, \
+        assert gzip_statement in updater_php, \
             "gzip stream-integrity COMMAND vanished from the updater (a comment is not a check)"
-        assert "if ($gzStatus !== '0') {" in update_wf, "gzip -t result is no longer enforced"
-        assert "failed gzip stream-integrity" in update_wf, "gzip -t refusal path vanished"
-        i = update_wf.index(gzip_statement)
-        j = update_wf.index(HASHING_STATEMENT)
+        assert "if ($gzStatus !== '0') {" in updater_php, "gzip -t result is no longer enforced"
+        assert "failed gzip stream-integrity" in updater_php, "gzip -t refusal path vanished"
+        i = updater_php.index(gzip_statement)
+        j = updater_php.index(HASHING_STATEMENT)
         assert i < j, "the gzip -t integrity pass must run BEFORE sha256sum"
-        seg = update_wf[i:j]
+        seg = updater_php[i:j]
         assert "return null" in seg and "@unlink($tarball)" in seg, (
             "gzip -t failure must drop the file and return null, not hash partial bytes"
         )
@@ -1541,20 +1551,20 @@ class TestWorkflowContract:
 
     def test_readme_documents_the_updater_sim_seam(self, repo_root):
         """(M-PHLIX-PLUGINS-05/-23) the updater's local-simulation env vars are
-        only defined inside the YAML heredoc; the README is the one place an
-        operator can actually learn them. Anti-rot pin."""
+        now live in scripts/update-checksums.php; the README is the one place
+        an operator can actually learn them. Anti-rot pin."""
         readme = (repo_root / "README.md").read_text()
         assert "Exercising the updater locally" in readme
         for var in ("PHLIX_STATE_DIR", "PHLIX_SKIP_FETCH", "PHLIX_PHASE_B_ONLY", "PHLIX_DISCOVERY_JSON"):
             assert var in readme, f"README lost the sim-var doc for {var}"
 
-    def test_updater_pristine_read_honors_the_state_dir(self, update_wf):
+    def test_updater_pristine_read_honors_the_state_dir(self, updater_php):
         """(M-PHLIX-PLUGINS-05) the sim seam must be COMPLETE: Phase C read the
         pristine catalog from a hardcoded /tmp path, so PHLIX_STATE_DIR alone
         could not exercise the updater off-CI. It must read stateDir() — and CI
         behavior is byte-identical because stateDir() defaults to /tmp."""
-        assert "file_get_contents(stateDir() . '/plugins.json')" in update_wf
-        assert "file_get_contents('/tmp/plugins.json')" not in update_wf
+        assert "file_get_contents(stateDir() . '/plugins.json')" in updater_php
+        assert "file_get_contents('/tmp/plugins.json')" not in updater_php
 
     def test_every_job_declares_a_timeout(self, repo_root):
         """(M-PHLIX-PLUGINS-09) every job must bound its wall clock — a hung
@@ -1575,36 +1585,39 @@ class TestWorkflowContract:
         carry --max-time — the one exception being the updater's byte-pinned
         fetch line, which carries it too (options precede the pinned URL
         literal, so the M-05 pin above still matches)."""
-        for wf in sorted((repo_root / ".github" / "workflows").iterdir()):
+        targets = sorted((repo_root / ".github" / "workflows").iterdir()) + [
+            repo_root / "scripts" / "update-checksums.php",
+        ]
+        for wf in targets:
             for i, line in enumerate(wf.read_text().splitlines(), 1):
                 if "curl -f" in line and not self._is_comment(line):
                     assert "--max-time" in line, f"{wf.name}:{i}: unbounded fetch: {line.strip()}"
 
-    def test_updater_scratch_is_cleaned_after_capture(self, update_wf):
+    def test_updater_scratch_is_cleaned_after_capture(self, updater_php):
         """(M-PHLIX-PLUGINS-09) fetchTargetTarball must drop the tarball and the
         unpacked copy once digest+manifest are captured (and on every early
         failure path) — 41 repos x 2 targets no longer accumulate in stateDir."""
-        assert update_wf.count("@unlink($tarball)") >= 5, "tarball cleanup paths missing"
-        assert update_wf.count("shell_exec('rm -rf ' . $extract)") == 2, (
+        assert updater_php.count("@unlink($tarball)") >= 5, "tarball cleanup paths missing"
+        assert updater_php.count("shell_exec('rm -rf ' . $extract)") == 2, (
             "extract dir must be pre-cleaned AND removed after capture"
         )
 
-    def test_updater_log_sanitizes_untrusted_strings(self, update_wf):
+    def test_updater_log_sanitizes_untrusted_strings(self, updater_php):
         """(M-PHLIX-PLUGINS-10) Every string born outside the trust boundary — gh
         stderr bodies, branch/tag/ref names that FAILED the SAFE_*_RE guards,
         manifest name/type, curl's effective URL — passes through logSafe() before
         reaching the job log: printable-ASCII only, '::' workflow-command tokens
         defused, capped at 80 chars. Behavior independently verified against the
-        extracted heredoc on host php 8.3.6 (W-min85 report)."""
-        assert "function logSafe(string $value): string" in update_wf
-        assert "preg_replace('/[^\\x20-\\x7E]/', '', $value)" in update_wf, (
+        committed updater script on host php (W-min85 report)."""
+        assert "function logSafe(string $value): string" in updater_php
+        assert "preg_replace('/[^\\x20-\\x7E]/', '', $value)" in updater_php, (
             "logSafe must strip every byte outside printable ASCII (control-char "
             "line-forging + non-ASCII separators)"
         )
-        assert "str_replace('::', ': :', $value)" in update_wf, (
+        assert "str_replace('::', ': :', $value)" in updater_php, (
             "logSafe must defuse GitHub Actions workflow-command tokens"
         )
-        assert "strlen($value) > 80 ? substr($value, 0, 80)" in update_wf, (
+        assert "strlen($value) > 80 ? substr($value, 0, 80)" in updater_php, (
             "logSafe must cap output at 80 chars"
         )
         # def + 21 call sites (W-min85: 13; W-min86 tag-charset WARNs: +2; CAT-4
@@ -1612,7 +1625,7 @@ class TestWorkflowContract:
         # invalid-name guard: +1; S-registry-01 fail-closed allowlist abort: +1);
         # growth must be deliberate (rotate this pin). The -11 undiscovered-summary
         # uses array_map('logSafe', ...) — callable-by-name, not counted here.
-        assert update_wf.count("logSafe(") == 22, "logSafe definition/call-site count moved"
+        assert updater_php.count("logSafe(") == 22, "logSafe definition/call-site count moved"
         for pin in (
             "(effective URL: '\" . logSafe($effective)",          # fork-guard refusal
             "raw output follows)\\n\" . logSafe($discoveryJson)",  # discovery dump
@@ -1626,11 +1639,11 @@ class TestWorkflowContract:
             ": manifest type '\" . logSafe($type)",                        # enum reject
             "release entry skipped — ' . logSafe($releaseSkipReason)",     # carries tag+manifest names
         ):
-            assert pin in update_wf, f"logSafe wrap site removed/renamed: {pin}"
-        assert update_wf.count("logSafe($manifestName)") == 2
-        assert update_wf.count("logSafe($type)") == 1
+            assert pin in updater_php, f"logSafe wrap site removed/renamed: {pin}"
+        assert updater_php.count("logSafe($manifestName)") == 2
+        assert updater_php.count("logSafe($type)") == 1
 
-    def test_robustness_contract_exit_enumeration_is_exhaustive(self, update_wf):
+    def test_robustness_contract_exit_enumeration_is_exhaustive(self, updater_php):
         """(M-PHLIX-PLUGINS-24) The header contract must enumerate EVERY exit(1)
         cause. Pinned inventory: state-file write, discovery, all-skipped, JSON
         decode, shape-invalid, JSON encode, catalog write, admission-allowlist
@@ -1638,7 +1651,7 @@ class TestWorkflowContract:
         set (discovery / state-file write / unparseable (invalid JSON or no
         'plugins' array) / encode / catalog write / admission allowlist /
         admission queue / all-skipped)."""
-        assert update_wf.count("exit(1)") == 9, "exit(1) inventory moved; reconcile the header"
+        assert updater_php.count("exit(1)") == 9, "exit(1) inventory moved; reconcile the header"
         for pin in (
             "discovery failure, a state-file",
             "write failure, an unparseable catalog (invalid JSON",
@@ -1646,7 +1659,7 @@ class TestWorkflowContract:
             "admission allowlist",
             "admission-queue write failure",
         ):
-            assert pin in update_wf, f"Robustness contract lost cause clause: {pin}"
+            assert pin in updater_php, f"Robustness contract lost cause clause: {pin}"
 
     def test_readme_uses_one_actor_noun(self, repo_root):
         """(M-PHLIX-PLUGINS-20) The automation is 'the updater' wherever it acts.
@@ -1697,7 +1710,7 @@ class TestWorkflowContract:
         readme = (repo_root / "README.md").read_text()
         assert "`master`/`main`" not in readme
 
-    def test_updater_and_schema_and_gate_agree_on_the_tag_contract(self, repo_root, update_wf, schema_json):
+    def test_updater_and_schema_and_gate_agree_on_the_tag_contract(self, repo_root, updater_php, schema_json):
         """(M-PHLIX-PLUGINS-12) Three-way byte-consistency for the tag bounds:
         schema (ajv, authoritative), catalog-gate.jq (PHP-first mirror) and the
         updater's computeSyncedTags defensive filter must state the SAME pattern
@@ -1714,10 +1727,10 @@ class TestWorkflowContract:
         assert f'def TAG_RE: "{php_re}";' in gate
         assert "def TAG_MAX: 20;" in gate
         assert ".tags | length) > TAG_MAX" in gate and "test(TAG_RE)" in gate
-        assert "const CATALOG_TAG_RE = '/^[a-z0-9](?:[a-z0-9._-]{0,48}[a-z0-9])?$/';" in update_wf
-        assert "const CATALOG_TAG_MAX = 20;" in update_wf
-        assert "preg_match(CATALOG_TAG_RE, $topic)" in update_wf and "preg_match(CATALOG_TAG_RE, $tag)" in update_wf
-        assert "array_slice($list, 0, CATALOG_TAG_MAX)" in update_wf
+        assert "const CATALOG_TAG_RE = '/^[a-z0-9](?:[a-z0-9._-]{0,48}[a-z0-9])?$/';" in updater_php
+        assert "const CATALOG_TAG_MAX = 20;" in updater_php
+        assert "preg_match(CATALOG_TAG_RE, $topic)" in updater_php and "preg_match(CATALOG_TAG_RE, $tag)" in updater_php
+        assert "array_slice($list, 0, CATALOG_TAG_MAX)" in updater_php
 
     def test_schema_requires_min_server_version_everywhere(self, repo_root, schema_json, gate):
         """(M-PHLIX-PLUGINS-13) required list + gate mirror + README admission agree."""
@@ -1729,16 +1742,16 @@ class TestWorkflowContract:
         row = [line for line in readme.splitlines() if line.startswith("| `minServerVersion`")][0]
         assert "| yes |" in row
 
-    def test_updater_announces_undiscovered_entries(self, update_wf):
+    def test_updater_announces_undiscovered_entries(self, updater_php):
         """(M-PHLIX-PLUGINS-11) Entries of plugins absent from discovery are kept
         (contract unchanged) but must be NAMED loudly on every run — silence let
         vanished repos rot unreviewed. Auto verified:false/yank stays an owner
         policy call, so the updater must NOT mutate anything here."""
-        i = update_wf.index("catalog entry name(s) absent from discovery")
-        j = update_wf.index("usort($plugins['plugins']")
+        i = updater_php.index("catalog entry name(s) absent from discovery")
+        j = updater_php.index("usort($plugins['plugins']")
         assert i < j, "the undiscovered WARN must run before the final sort/write"
-        assert "array_filter($repos, 'is_string')" in update_wf, "discovery keys must be string-guarded"
-        assert "array_map('logSafe', array_keys($undiscovered))" in update_wf
+        assert "array_filter($repos, 'is_string')" in updater_php, "discovery keys must be string-guarded"
+        assert "array_map('logSafe', array_keys($undiscovered))" in updater_php
 
     def test_validate_catalog_reruns_on_a_daily_schedule(self, validate_wf):
         """(PG-116 — review plugins-catalog__devops #2[m]) Bot pushes never
@@ -1844,15 +1857,14 @@ class TestWorkflowContract:
         assert i_stat < i_commit, "post-commit --cached stat prints nothing — move it before the commit"
 
     @staticmethod
-    def _extract_updater_php(update_wf: str) -> str:
-        """The heredoc PHP body exactly as the README sim recipe extracts it
-        (body indented 10 spaces inside the 'Compute updated checksums' step)."""
-        start = update_wf.index("php << 'PHPEOF'\n") + len("php << 'PHPEOF'\n")
-        end = update_wf.index("\n          PHPEOF\n", start)
-        return "\n".join(
-            ln[10:] if ln.startswith(" " * 10) else ln
-            for ln in update_wf[start:end].splitlines()
-        ) + "\n"
+    def _extract_updater_php(update_wf: str = "") -> str:
+        """The updater's canonical PHP body — committed as
+        scripts/update-checksums.php (S-registry-03 extracted it from the
+        former YAML heredoc). The argument is vestigial and ignored; callers
+        that stage the text and run it under the env seams exercise exactly
+        what CI executes."""
+        from pathlib import Path as _P
+        return (_P(__file__).resolve().parents[1] / "scripts" / "update-checksums.php").read_text()
 
     def test_stale_pins_surface_as_warning_only_on_a_green_run(self, update_wf, plugins, tmp_path):
         """(CAT-4 — review plugins-catalog) Every per-repo SKIP is logged and the
@@ -2054,60 +2066,62 @@ class TestWorkflowContract:
         assert "summary" not in blanked, \
             f"junk manifest summary must be dropped, not minted or truncated: {blanked}"
 
-    def test_stale_pin_block_never_gates(self, update_wf):
+    def test_stale_pin_block_never_gates(self, updater_php):
         """(CAT-4) Static half of the warning-only law: the surfacing block between
         its header comment and the final sort contains no exit and never flips
         $changed — a future edit turning the signal into a gate reddens here
         even where php is unavailable."""
-        i = update_wf.index("// Stale-pin surfacing (review CAT-4)")
-        j = update_wf.index("usort($plugins['plugins']", i)
+        i = updater_php.index("// Stale-pin surfacing (review CAT-4)")
+        j = updater_php.index("usort($plugins['plugins']", i)
         # Code only: comment prose may (and does) name $changed / exit.
-        block = "\n".join(ln for ln in update_wf[i:j].splitlines() if not self._is_comment(ln))
+        block = "\n".join(ln for ln in updater_php[i:j].splitlines() if not self._is_comment(ln))
         assert "::warning::stale-pin repos: " in block
         assert "## Stale pins" in block and "GITHUB_STEP_SUMMARY" in block
         assert "exit(" not in block and "exit 1" not in block and "die(" not in block and "throw " not in block, "stale-pin surfacing must never exit"
         assert "$changed" not in block, "stale-pin surfacing must not touch the write decision"
 
-    def test_fetch_census_constants_track_the_live_caps(self, update_wf):
+    def test_fetch_census_constants_track_the_live_caps(self, update_wf, updater_php):
         """(CAT-9) The census reports against FETCH_MAX_TIME_S / JOB_TIMEOUT_S;
-        they must mirror the pinned curl --max-time literal and the job's
-        timeout-minutes, and the derivation comment must sit at the cap. Neither
-        cap is changed here — a drift on either side reddens."""
-        max_time = re.search(r"shell_exec\('curl -fsSL --max-time (\d+) ", update_wf)
+        they must mirror the pinned curl --max-time literal (the updater
+        script) and the job's timeout-minutes (YAML), and the derivation
+        comment must sit at the cap. Neither cap is changed here — a drift on
+        either side reddens."""
+        max_time = re.search(r"shell_exec\('curl -fsSL --max-time (\d+) ", updater_php)
         assert max_time, "fetchTargetTarball curl line lost its --max-time literal"
         timeout = re.findall(r"^    timeout-minutes:\s*(\d+)\s*$", update_wf, re.M)
         assert len(timeout) == 1, f"expected one job timeout-minutes, got {timeout}"
-        assert f"const FETCH_MAX_TIME_S = {max_time.group(1)};" in update_wf
-        assert f"const JOB_TIMEOUT_S = {int(timeout[0]) * 60};" in update_wf
+        assert f"const FETCH_MAX_TIME_S = {max_time.group(1)};" in updater_php
+        assert f"const JOB_TIMEOUT_S = {int(timeout[0]) * 60};" in updater_php
+        # the derivation comment is the YAML job-header prose beside the cap
         assert "Fetch-budget derivation (review CAT-9)" in update_wf
         i = update_wf.index("Fetch-budget derivation (review CAT-9)")
         assert update_wf.index("timeout-minutes:", i) - i < 2000, "derivation must sit at the job cap"
 
-    def test_fetch_census_block_never_gates(self, update_wf):
+    def test_fetch_census_block_never_gates(self, updater_php):
         """(CAT-9) The job-end census is log-only: it records every archive fetch
         (fetchCensus() call right after the curl line) and the surfacing block
         between its header and the final sort neither exits nor flips $changed."""
-        i_curl = update_wf.index("shell_exec('curl -fsSL --max-time ")
-        i_note = update_wf.index("fetchCensus(microtime(true) - $fetchStart, $curlExit);", i_curl)
-        assert i_note < update_wf.index("if ($curlExit !== '0')", i_curl), \
+        i_curl = updater_php.index("shell_exec('curl -fsSL --max-time ")
+        i_note = updater_php.index("fetchCensus(microtime(true) - $fetchStart, $curlExit);", i_curl)
+        assert i_note < updater_php.index("if ($curlExit !== '0')", i_curl), \
             "census must count the fetch BEFORE the fail-closed early returns"
-        i = update_wf.index("function emitFetchCensus(): void")
-        j = update_wf.index("function skipFetch(): bool", i)
-        block = "\n".join(ln for ln in update_wf[i:j].splitlines() if not self._is_comment(ln))
+        i = updater_php.index("function emitFetchCensus(): void")
+        j = updater_php.index("function skipFetch(): bool", i)
+        block = "\n".join(ln for ln in updater_php[i:j].splitlines() if not self._is_comment(ln))
         assert "'fetch census: '" in block and "## Fetch census" in block
         assert "exit(" not in block and "exit 1" not in block and "die(" not in block and "throw " not in block
         assert "$changed" not in block
         # job-end call site: its surrounding block (up to the final sort) is gate-free too
-        k = update_wf.index("emitFetchCensus();\n", update_wf.index("// Fetch census (review CAT-9): the per-fetch cap"))
-        tail = "\n".join(ln for ln in update_wf[k:update_wf.index("usort($plugins['plugins']", k)].splitlines()
+        k = updater_php.index("emitFetchCensus();\n", updater_php.index("// Fetch census (review CAT-9): the per-fetch cap"))
+        tail = "\n".join(ln for ln in updater_php[k:updater_php.index("usort($plugins['plugins']", k)].splitlines()
                          if not self._is_comment(ln))
         assert "exit(" not in tail and "$changed" not in tail
         # CAT-S6: the all-skipped red path must emit the census BEFORE its exit(1)
         # (S-registry-01 deliberate rotation: the guard is now queued-aware — it
         # reddens only when nothing reached state AND nothing new was queued)
-        guard = update_wf.index("if (count($state) === 0 && count($queued) === 0) {")
-        e = update_wf.index("exit(1);", guard)
-        assert "emitFetchCensus();" in update_wf[guard:e], "all-skipped exit(1) path lost its census"
+        guard = updater_php.index("if (count($state) === 0 && count($queued) === 0) {")
+        e = updater_php.index("exit(1);", guard)
+        assert "emitFetchCensus();" in updater_php[guard:e], "all-skipped exit(1) path lost its census"
 
     def test_fetch_census_counts_samples_and_exit_28_timeouts(self, update_wf, tmp_path):
         """(CAT-S6) Drive the real fetchCensus() with (seconds, curl exit) samples:
@@ -2769,7 +2783,7 @@ class TestAdmissionAllowlist:
 
     def test_admission_pending_pr_step_is_queue_only(self, wf):
         """Static contract of the PR step: it exists exactly once between the
-        compute heredoc and the catalog gate, it edits ONLY the allowlist (never
+        compute script and the catalog gate, it edits ONLY the allowlist (never
         plugins.json, never git add/commit against the checkout), and it is a
         proposal emitter — no exit 1 anywhere in its body."""
         assert wf.count(self.STEP_MARKER) == 1, "admission PR step must exist exactly once"
@@ -3839,3 +3853,173 @@ class TestRetiredCatalogLaw:
         assert all("retired" not in e for e in live), \
             "the official catalog carries no retired entries — tombstoning is " \
             "not a substitute for removal"
+
+
+class TestUpdaterSimFixtures:
+    """(S-registry-03) The trust-reset chain as BEHAVIOR, not strings: each
+    committed fixture in tests/fixtures/updater/ drives the real
+    scripts/update-checksums.php under --sim — the fixture is materialized
+    into the documented skip-fetch state layout, the same Phase A/B/C
+    machinery CI runs executes, and the assertions inspect the resulting
+    catalog entries plus the captured log (TRUST / REMOVE / roll-forward
+    lines). Concrete outcomes only: a file that merely mentions the laws
+    passes the old text greps, none of these."""
+
+    @staticmethod
+    def _run_sim(repo_root, fixture, tmp_path):
+        script = repo_root / "scripts" / "update-checksums.php"
+        out = tmp_path / "out.json"
+        log = tmp_path / "out.log"
+        r = subprocess.run(
+            ["php", str(script), "--sim",
+             "--fixtures", str(repo_root / "tests" / "fixtures" / "updater" / f"{fixture}.json"),
+             "--out", str(out), "--log", str(log)],
+            cwd=str(repo_root), capture_output=True, text=True, timeout=120,
+        )
+        assert r.returncode == 0, (
+            f"sim run {fixture} rc={r.returncode}\n"
+            f"STDERR:\n{r.stderr}\nSTDOUT:\n{r.stdout}"
+        )
+        return json.loads(out.read_text()), log.read_text()
+
+    @staticmethod
+    def _entries(catalog, name):
+        return [e for e in catalog["plugins"] if e["name"] == name]
+
+    @staticmethod
+    def _releases(entries):
+        return [e for e in entries if e["version"] != "dev"]
+
+    def test_updater_php_file_passes_lint(self, repo_root):
+        r = subprocess.run(
+            ["php", "-l", str(repo_root / "scripts" / "update-checksums.php")],
+            cwd=str(repo_root), capture_output=True, text=True, timeout=60,
+        )
+        assert r.returncode == 0, r.stdout + r.stderr
+        assert "No syntax errors" in r.stdout
+
+    def test_updater_workflow_is_a_thin_caller(self, repo_root):
+        """The heredoc is retired: the compute step invokes the committed
+        script, and no workflow file carries a PHP heredoc anymore."""
+        wf = repo_root / ".github" / "workflows" / "update-checksums.yml"
+        text = wf.read_text()
+        assert "run: php scripts/update-checksums.php" in text
+        assert "php << 'PHPEOF'" not in text
+        for f in sorted((repo_root / ".github" / "workflows").iterdir()):
+            assert "PHPEOF" not in f.read_text(), f"{f.name} still carries a heredoc"
+
+    def test_updater_fixture_carry_verified(self, repo_root, tmp_path):
+        """Carry path: a clean semver roll-forward whose lineage map says
+        'ahead' KEEPS verified=true — with no TRUST line at all — and the
+        hand-authored summary rides the new entry."""
+        catalog, log = self._run_sim(repo_root, "carry_verified", tmp_path)
+        rows = self._entries(catalog, "phlix-plugin-simcarry")
+        releases = self._releases(rows)
+        assert [e["version"] for e in releases] == ["1.1.0"], releases
+        entry = releases[0]
+        assert entry["verified"] is True
+        assert entry["ref"] == "e" * 40
+        assert entry["artifactSha256"] == "f" * 64
+        assert entry.get("summary") == "HAND-AUTHORED carry one-liner."
+        dev = [e for e in rows if e["version"] == "dev"][0]
+        assert dev["verified"] is False
+        assert dev["ref"] == "a" * 40
+        assert "release version 1.0.0 -> 1.1.0 (tag 'v1.1.0', verified carry=true)" in log
+        assert "TRUST" not in log
+
+    def test_updater_fixture_release_lineage_ahead_and_missing(self, repo_root, tmp_path):
+        """The lineage gate FIRES on a moved roll-forward pin: a mapped
+        'ahead' keeps trust; an UNLISTED pair fails closed to 'unknown' —
+        broken lineage — and resets verified with a TRUST line. One run, two
+        repos, proves both arms are behavior and not text."""
+        catalog, log = self._run_sim(repo_root, "release_lineage_ok", tmp_path)
+        fine = self._releases(self._entries(catalog, "phlix-plugin-simlinfine"))
+        missing = self._releases(self._entries(catalog, "phlix-plugin-simlinmissing"))
+        assert [e["version"] for e in fine] == ["1.1.0"] and fine[0]["verified"] is True
+        assert [e["version"] for e in missing] == ["1.1.0"]
+        assert missing[0]["verified"] is False
+        assert "TRUST phlix-plugin-simlinmissing: 1.0.0 -> 1.1.0: lineage broken" in log
+        assert "TRUST phlix-plugin-simlinfine" not in log
+        assert log.count("TRUST ") == 1
+        assert "verified carry=false" in log
+
+    def test_updater_fixture_reattested_verified_identical_vs_diverged(self, repo_root, tmp_path):
+        """reattestedVerified()'s status discrimination is exact-string:
+        'identical' ACCEPTS (a squashed-but-equivalent pin keeps trust),
+        anything else — here 'diverged' — resets with the full law sentence."""
+        catalog, log = self._run_sim(repo_root, "reattested_verified", tmp_path)
+        same = self._releases(self._entries(catalog, "phlix-plugin-simlinidentical"))
+        back = self._releases(self._entries(catalog, "phlix-plugin-simlinbehind"))
+        assert same[0]["verified"] is True
+        assert back[0]["verified"] is False
+        assert ("TRUST phlix-plugin-simlinbehind: 1.0.0 -> 1.1.0: lineage broken — "
+                "old ref is not an ancestor of the new pin (force-push/rewrite?)") in log
+        assert "TRUST phlix-plugin-simlinidentical" not in log
+
+    def test_updater_fixture_same_version_repin_resets_trust(self, repo_root, tmp_path):
+        """The UPSERT arm: a recreated tag whose version is unchanged (the
+        catalog entry for 1.0.0 already exists, the tag ref moved) resets
+        verified — lineage is NOT consulted for a semver immutability event —
+        and the row is NOT duplicated or removed."""
+        catalog, log = self._run_sim(repo_root, "same_version_trust_reset", tmp_path)
+        rows = self._entries(catalog, "phlix-plugin-simrepin")
+        releases = self._releases(rows)
+        assert [e["version"] for e in releases] == ["1.0.0"], releases
+        entry = releases[0]
+        assert entry["verified"] is False
+        assert entry["ref"] == "e" * 40
+        assert entry["artifactSha256"] == "f" * 64
+        assert ("TRUST phlix-plugin-simrepin@1.0.0: tag recreated — same version, "
+                "different commit (semver immutability trust event) — "
+                "verified reset to false for re-attestation") in log
+
+    def test_updater_fixture_stale_releases_are_removed(self, repo_root, tmp_path):
+        """Roll-forward is a MOVE, not an append: every release row whose
+        version is neither dev nor the new tag version is removed, each with
+        its own REMOVE line."""
+        catalog, log = self._run_sim(repo_root, "stale_remove", tmp_path)
+        rows = self._entries(catalog, "phlix-plugin-simstale")
+        releases = self._releases(rows)
+        assert [e["version"] for e in releases] == ["2.0.0"], releases
+        assert releases[0]["verified"] is True
+        assert "REMOVE phlix-plugin-simstale@1.0.0 (stale release; latest tag version 2.0.0)" in log
+        assert "REMOVE phlix-plugin-simstale@1.2.0 (stale release; latest tag version 2.0.0)" in log
+
+    def test_updater_fixture_dev_entry_never_verified(self, repo_root, tmp_path):
+        """The dev-channel floor: a POISONED baseline (dev row verified=true)
+        coming through a dev-only refresh (no tagged fixture) is FORCED back
+        to verified=false — the dev entry can never carry trust."""
+        catalog, log = self._run_sim(repo_root, "dev_reset", tmp_path)
+        rows = self._entries(catalog, "phlix-plugin-simdev")
+        assert [e["version"] for e in rows] == ["dev"], rows
+        assert rows[0]["verified"] is False
+        assert rows[0]["ref"] == "a" * 40
+        assert rows[0]["artifactSha256"] == "0" * 64
+        assert "Plugin phlix-plugin-simdev dev:" in log
+
+    def test_updater_sim_output_passes_catalog_gate(self, repo_root, tmp_path):
+        """The sim output is the same canonical document CI writes: the
+        blocking catalog gate (jq) must pass it verbatim."""
+        jq = shutil.which("jq")
+        if jq is None:
+            pytest.skip("jq binary unavailable in this venue")
+        catalog_out = tmp_path / "out.json"
+        _, _ = self._run_sim(repo_root, "carry_verified", tmp_path)
+        # _run_sim wrote its own out.json under tmp_path; re-run against the
+        # gate-consumed path deterministically:
+        r = subprocess.run(
+            [jq, "-e", "-r", "-f", str(repo_root / "scripts" / "catalog-gate.jq"), str(catalog_out)],
+            cwd=str(repo_root), capture_output=True, text=True, timeout=60,
+        )
+        assert r.returncode == 0, f"sim output fails the catalog gate: {r.stderr}"
+
+    def test_updater_sim_usage_failures_exit_two(self, repo_root, tmp_path):
+        """Sim-usage errors exit 2, never status 1 — status 1 is reserved by
+        the robustness contract for the enumerated live failure classes."""
+        r = subprocess.run(
+            ["php", str(repo_root / "scripts" / "update-checksums.php"),
+             "--sim", "--out", str(tmp_path / "never.json")],
+            cwd=str(repo_root), capture_output=True, text=True, timeout=60,
+        )
+        assert r.returncode == 2, r.stdout + r.stderr
+        assert "FATAL(sim)" in r.stderr

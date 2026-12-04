@@ -378,13 +378,16 @@ python3 -m pytest tests/ -v --tb=short --cov=. --cov-report=term-missing
 
 ## Exercising the updater locally (simulation)
 
-The updater is ~1,100 lines of PHP living inside a YAML heredoc — deliberate (the
-PHP-first single-job law keeps it next to its trigger), but it is still fully
-runnable **off** GitHub Actions against fixtures. Extract the script, then drive
-it with the five `PHLIX_*` simulation seams the script reads, plus
-`GITHUB_WORKSPACE` (not a sim seam — the Actions variable naming where the
-rewrite and the `pending-admissions.json` queue artifact are **written**;
-`GITHUB_OUTPUT` / `GITHUB_STEP_SUMMARY` are optional and
+The updater is a single committed PHP script — `scripts/update-checksums.php`
+(S-registry-03 extracted it verbatim from the old YAML heredoc so it is
+lintable, diffable, and testable as a file; `update-checksums.yml` is now a
+thin caller). It is fully runnable **off** GitHub Actions: live CI invokes it
+with no arguments and env-only configuration, and the same environment seams
+drive it against fixtures — plus a first-class `--sim` mode that bundles the
+fixture staging (documented below). Five `PHLIX_*` simulation seams steer the
+script, alongside `GITHUB_WORKSPACE` (not a sim seam — the Actions variable
+naming where the rewrite and the `pending-admissions.json` queue artifact are
+**written**; `GITHUB_OUTPUT` / `GITHUB_STEP_SUMMARY` are optional and
 simply skipped when unset):
 
 | Env var | Effect |
@@ -399,14 +402,13 @@ simply skipped when unset):
 ```bash
 scratch=$(mktemp -d /tmp/opencode/phlix-plugins-sim.XXXXXX)
 
-# 1. extract the heredoc PHP (body indented 10 spaces inside the run step)
-sed -n "/php << 'PHPEOF'/,/^          PHPEOF\$/p" .github/workflows/update-checksums.yml \
-  | sed '1d;$d;s/^          //' > "$scratch/updater.php"
-php -l "$scratch/updater.php"
+# 1. the script is committed — lint it directly (no extraction step anymore)
+php -l scripts/update-checksums.php
 
 # 2. fixtures: one discovered plugin pinned at a syntactically valid HEAD
-#    (state-file layout documented in the heredoc; digests may be literal test
-#    values in sim — Phase B is skipped, nothing re-hashes them)
+#    (state-file layout documented in the script's skip-fetch branch; digests
+#    may be literal test values in sim — Phase B is skipped, nothing re-hashes
+#    them)
 cp plugins.json "$scratch/plugins.json"
 #    the admission gate must be pointed at a fixture allowlist — the default
 #    path is the checkout's scripts/admission-allowlist.json; CI reads that,
@@ -424,9 +426,38 @@ printf '%s\n' '["anime","metadata"]' > "$scratch/topics_phlix-plugin-anidb.json"
 #    since the fixture allowlist admits the one simulated repo)
 PHLIX_STATE_DIR="$scratch" PHLIX_SKIP_FETCH=1 PHLIX_DISCOVERY_JSON='["phlix-plugin-anidb"]' \
   PHLIX_ADMISSION_ALLOWLIST="$scratch/allowlist.json" \
-  GITHUB_WORKSPACE="$scratch" php "$scratch/updater.php"
+  GITHUB_WORKSPACE="$scratch" php scripts/update-checksums.php
 diff "$scratch/plugins.json" plugins.json
 ```
+
+### Fixture-driven `--sim` runs
+
+`--sim` packages the staging above into one invocation so the security laws
+(verified carry, trust reset, stale removal, dev-never-verified) are exercised
+as behavior, not as strings:
+
+```bash
+php scripts/update-checksums.php --sim \
+  --fixtures tests/fixtures/updater/carry_verified.json \
+  --out /tmp/reg03.json --log /tmp/reg03.log
+jq -f scripts/catalog-gate.jq /tmp/reg03.json   # the sim output is gate-canonical
+```
+
+A fixture document carries `plugins` (baseline catalog), `discovery`,
+`allowlist` (`admit` / `pending` / `retired`), `state` (per-repo skip-fetch
+inputs: `ref`, `sha256`, optional `manifest` / `topics` / `tagged`), and an
+optional `lineage` map. The script materializes it into a scratch dir, points
+the seams above at it (`PHLIX_SIM_LINEAGE_JSON` additionally feeds the
+gh-compare trust gate — an unlisted pair fails closed to `unknown`, exactly
+like a gh error in live mode), captures the log (`--log`, default
+`--out`.log), and ALWAYS writes the final sorted catalog to `--out` (the live
+write-back only fires on changes). Sim-usage failures exit **2**, never
+status 1 — status 1 is reserved for the enumerated live robustness classes.
+
+Committed fixtures live in `tests/fixtures/updater/` (carry-verified,
+lineage ahead/missing/identical/diverged, same-version recreated-tag reset,
+stale removal, dev-never-verified); the pytest harness that drives them is
+`TestUpdaterSimFixtures` in `tests/test_catalog.py`.
 
 A `manifest_<name>.json` fixture (the plugin's `plugin.json` at the ref) makes
 the run behave like production for the title/type/version/minServerVersion

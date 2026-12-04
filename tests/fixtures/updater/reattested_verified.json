@@ -1,0 +1,145 @@
+{
+  "comment": "S-registry-03 reattested-verified law. releaseLineageOk accepts ONLY the exact statuses 'ahead' and 'identical'. simlinidentical's map entry says 'identical' (empty compare range \u2014 the old release ref is the new pin reached by another name): carry survives, no TRUST line. simlinbehind's entry says 'diverged': the gate must NOT treat it as acceptable \u2014 verified resets with a 'lineage broken' TRUST line while the row still rolls forward unverified.",
+  "plugins": {
+    "schemaVersion": 2,
+    "name": "Phlix Plugin Catalog",
+    "description": "Fixture baseline catalog",
+    "homepage": "https://github.com/detain/phlix-plugins",
+    "plugins": [
+      {
+        "name": "phlix-plugin-simlinidentical",
+        "title": "Sim Simlinidentical",
+        "type": "metadata-provider",
+        "repo": "https://github.com/detain/phlix-plugin-simlinidentical",
+        "ref": "cccccccccccccccccccccccccccccccccccccccc",
+        "artifactSha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "version": "1.0.0",
+        "minServerVersion": "1.0.0",
+        "verified": true,
+        "deprecated": false,
+        "yanked": false,
+        "author": "detain",
+        "tags": [
+          "sim"
+        ]
+      },
+      {
+        "name": "phlix-plugin-simlinidentical",
+        "title": "Sim Simlinidentical",
+        "type": "metadata-provider",
+        "repo": "https://github.com/detain/phlix-plugin-simlinidentical",
+        "ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "artifactSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "version": "dev",
+        "minServerVersion": "1.0.0",
+        "verified": false,
+        "deprecated": false,
+        "yanked": false,
+        "author": "detain",
+        "tags": [
+          "sim"
+        ]
+      },
+      {
+        "name": "phlix-plugin-simlinbehind",
+        "title": "Sim Simlinbehind",
+        "type": "metadata-provider",
+        "repo": "https://github.com/detain/phlix-plugin-simlinbehind",
+        "ref": "cccccccccccccccccccccccccccccccccccccccc",
+        "artifactSha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "version": "1.0.0",
+        "minServerVersion": "1.0.0",
+        "verified": true,
+        "deprecated": false,
+        "yanked": false,
+        "author": "detain",
+        "tags": [
+          "sim"
+        ]
+      },
+      {
+        "name": "phlix-plugin-simlinbehind",
+        "title": "Sim Simlinbehind",
+        "type": "metadata-provider",
+        "repo": "https://github.com/detain/phlix-plugin-simlinbehind",
+        "ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "artifactSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "version": "dev",
+        "minServerVersion": "1.0.0",
+        "verified": false,
+        "deprecated": false,
+        "yanked": false,
+        "author": "detain",
+        "tags": [
+          "sim"
+        ]
+      }
+    ]
+  },
+  "discovery": [
+    "phlix-plugin-simlinidentical",
+    "phlix-plugin-simlinbehind"
+  ],
+  "allowlist": {
+    "admit": [
+      "phlix-plugin-simlinidentical",
+      "phlix-plugin-simlinbehind"
+    ],
+    "pending": [],
+    "retired": []
+  },
+  "state": {
+    "phlix-plugin-simlinidentical": {
+      "ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "manifest": {
+        "name": "phlix-plugin-simlinidentical",
+        "type": "metadata-provider",
+        "version": "9.9.9",
+        "phlix_min_server_version": "1.0.0"
+      },
+      "topics": [
+        "sim"
+      ],
+      "tagged": {
+        "ref": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "name": "v1.1.0",
+        "manifest": {
+          "name": "phlix-plugin-simlinidentical",
+          "type": "metadata-provider",
+          "version": "1.1.0",
+          "phlix_min_server_version": "1.0.0"
+        }
+      }
+    },
+    "phlix-plugin-simlinbehind": {
+      "ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "manifest": {
+        "name": "phlix-plugin-simlinbehind",
+        "type": "metadata-provider",
+        "version": "9.9.9",
+        "phlix_min_server_version": "1.0.0"
+      },
+      "topics": [
+        "sim"
+      ],
+      "tagged": {
+        "ref": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "name": "v1.1.0",
+        "manifest": {
+          "name": "phlix-plugin-simlinbehind",
+          "type": "metadata-provider",
+          "version": "1.1.0",
+          "phlix_min_server_version": "1.0.0"
+        }
+      }
+    }
+  },
+  "lineage": {
+    "phlix-plugin-simlinidentical cccccccccccccccccccccccccccccccccccccccc eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee": "identical",
+    "phlix-plugin-simlinbehind cccccccccccccccccccccccccccccccccccccccc eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee": "diverged"
+  }
+}

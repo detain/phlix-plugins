@@ -1,0 +1,101 @@
+{
+  "comment": "S-registry-03 stale-removal law. phlix-plugin-simstale carries two release rows (1.0.0 verified, 1.2.0 unverified); the newest tag is 2.0.0. After roll-forward the catalog must hold EXACTLY ONE release row (2.0.0, verified carried via 'ahead' lineage) plus dev, and the log must name both stale rows: 'REMOVE phlix-plugin-simstale@1.0.0' and '@1.2.0'.",
+  "plugins": {
+    "schemaVersion": 2,
+    "name": "Phlix Plugin Catalog",
+    "description": "Fixture baseline catalog",
+    "homepage": "https://github.com/detain/phlix-plugins",
+    "plugins": [
+      {
+        "name": "phlix-plugin-simstale",
+        "title": "Sim Simstale",
+        "type": "metadata-provider",
+        "repo": "https://github.com/detain/phlix-plugin-simstale",
+        "ref": "cccccccccccccccccccccccccccccccccccccccc",
+        "artifactSha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "version": "1.0.0",
+        "minServerVersion": "1.0.0",
+        "verified": true,
+        "deprecated": false,
+        "yanked": false,
+        "author": "detain",
+        "tags": [
+          "sim"
+        ]
+      },
+      {
+        "name": "phlix-plugin-simstale",
+        "title": "Sim Simstale",
+        "type": "metadata-provider",
+        "repo": "https://github.com/detain/phlix-plugin-simstale",
+        "ref": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "artifactSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "version": "1.2.0",
+        "minServerVersion": "1.0.0",
+        "verified": false,
+        "deprecated": false,
+        "yanked": false,
+        "author": "detain",
+        "tags": [
+          "sim"
+        ]
+      },
+      {
+        "name": "phlix-plugin-simstale",
+        "title": "Sim Simstale",
+        "type": "metadata-provider",
+        "repo": "https://github.com/detain/phlix-plugin-simstale",
+        "ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "artifactSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "version": "dev",
+        "minServerVersion": "1.0.0",
+        "verified": false,
+        "deprecated": false,
+        "yanked": false,
+        "author": "detain",
+        "tags": [
+          "sim"
+        ]
+      }
+    ]
+  },
+  "discovery": [
+    "phlix-plugin-simstale"
+  ],
+  "allowlist": {
+    "admit": [
+      "phlix-plugin-simstale"
+    ],
+    "pending": [],
+    "retired": []
+  },
+  "state": {
+    "phlix-plugin-simstale": {
+      "ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "manifest": {
+        "name": "phlix-plugin-simstale",
+        "type": "metadata-provider",
+        "version": "9.9.9",
+        "phlix_min_server_version": "1.0.0"
+      },
+      "topics": [
+        "sim"
+      ],
+      "tagged": {
+        "ref": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "name": "v2.0.0",
+        "manifest": {
+          "name": "phlix-plugin-simstale",
+          "type": "metadata-provider",
+          "version": "2.0.0",
+          "phlix_min_server_version": "1.0.0"
+        }
+      }
+    }
+  },
+  "lineage": {
+    "phlix-plugin-simstale cccccccccccccccccccccccccccccccccccccccc eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee": "ahead"
+  }
+}

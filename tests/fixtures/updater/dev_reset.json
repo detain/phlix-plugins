@@ -1,0 +1,54 @@
+{
+  "comment": "S-registry-03 dev-never-verified law. phlix-plugin-simdev's dev row is POISONED with verified=true in the baseline, and the repo has no usable tag (tagged=null => release-only skip, dev path runs). The dev upsert must force verified=false while refreshing ref/sha; the log's change line proves the refresh actually mutated the entry.",
+  "plugins": {
+    "schemaVersion": 2,
+    "name": "Phlix Plugin Catalog",
+    "description": "Fixture baseline catalog",
+    "homepage": "https://github.com/detain/phlix-plugins",
+    "plugins": [
+      {
+        "name": "phlix-plugin-simdev",
+        "title": "Sim Simdev",
+        "type": "metadata-provider",
+        "repo": "https://github.com/detain/phlix-plugin-simdev",
+        "ref": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "artifactSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "version": "dev",
+        "minServerVersion": "1.0.0",
+        "verified": true,
+        "deprecated": false,
+        "yanked": false,
+        "author": "detain",
+        "tags": [
+          "sim"
+        ]
+      }
+    ]
+  },
+  "discovery": [
+    "phlix-plugin-simdev"
+  ],
+  "allowlist": {
+    "admit": [
+      "phlix-plugin-simdev"
+    ],
+    "pending": [],
+    "retired": []
+  },
+  "state": {
+    "phlix-plugin-simdev": {
+      "ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "manifest": {
+        "name": "phlix-plugin-simdev",
+        "type": "metadata-provider",
+        "version": "9.9.9",
+        "phlix_min_server_version": "1.0.0"
+      },
+      "topics": [
+        "sim"
+      ],
+      "tagged": null
+    }
+  }
+}

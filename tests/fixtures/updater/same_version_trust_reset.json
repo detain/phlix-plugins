@@ -1,0 +1,81 @@
+{
+  "comment": "S-registry-03 semver-immutability law. phlix-plugin-simrepin's newest tag is STILL version 1.0.0 but the tag object was recreated onto a different commit (ref c->e). The (name,version) key matches an existing verified entry, so the UPSERT trust arm fires WITHOUT consulting lineage: verified resets to false, the log carries the 'tag recreated' TRUST line, the pin still refreshes to the new ref/sha, and the version stays 1.0.0 (no stale-removal, single release row).",
+  "plugins": {
+    "schemaVersion": 2,
+    "name": "Phlix Plugin Catalog",
+    "description": "Fixture baseline catalog",
+    "homepage": "https://github.com/detain/phlix-plugins",
+    "plugins": [
+      {
+        "name": "phlix-plugin-simrepin",
+        "title": "Sim Simrepin",
+        "type": "metadata-provider",
+        "repo": "https://github.com/detain/phlix-plugin-simrepin",
+        "ref": "cccccccccccccccccccccccccccccccccccccccc",
+        "artifactSha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "version": "1.0.0",
+        "minServerVersion": "1.0.0",
+        "verified": true,
+        "deprecated": false,
+        "yanked": false,
+        "author": "detain",
+        "tags": [
+          "sim"
+        ]
+      },
+      {
+        "name": "phlix-plugin-simrepin",
+        "title": "Sim Simrepin",
+        "type": "metadata-provider",
+        "repo": "https://github.com/detain/phlix-plugin-simrepin",
+        "ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "artifactSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "version": "dev",
+        "minServerVersion": "1.0.0",
+        "verified": false,
+        "deprecated": false,
+        "yanked": false,
+        "author": "detain",
+        "tags": [
+          "sim"
+        ]
+      }
+    ]
+  },
+  "discovery": [
+    "phlix-plugin-simrepin"
+  ],
+  "allowlist": {
+    "admit": [
+      "phlix-plugin-simrepin"
+    ],
+    "pending": [],
+    "retired": []
+  },
+  "state": {
+    "phlix-plugin-simrepin": {
+      "ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "manifest": {
+        "name": "phlix-plugin-simrepin",
+        "type": "metadata-provider",
+        "version": "9.9.9",
+        "phlix_min_server_version": "1.0.0"
+      },
+      "topics": [
+        "sim"
+      ],
+      "tagged": {
+        "ref": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "name": "v1.0.0",
+        "manifest": {
+          "name": "phlix-plugin-simrepin",
+          "type": "metadata-provider",
+          "version": "1.0.0",
+          "phlix_min_server_version": "1.0.0"
+        }
+      }
+    }
+  }
+}
