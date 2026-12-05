@@ -1,0 +1,83 @@
+{
+  "comment": "S-registry-09 scenario 'dev churn': the release stays stationary (the newest tag is the release the catalog already carries, same ref), while HEAD moves — the dev row's ref/artifactSha256 churn and its author re-reads from the HEAD manifest. The baseline dev row is deliberately authored with SCRAMBLED key order (author, tags first): the sim's output finalization must emit every row in the updater's canonical mint order regardless, so input formatting never reaches the output bytes. Feeds the CI sim-output contract.",
+  "plugins": {
+    "schemaVersion": 2,
+    "name": "Phlix Plugin Catalog",
+    "description": "Fixture baseline catalog",
+    "homepage": "https://github.com/detain/phlix-plugins",
+    "plugins": [
+      {
+        "name": "phlix-plugin-simchurn",
+        "title": "Sim Simchurn",
+        "type": "metadata-provider",
+        "repo": "https://github.com/detain/phlix-plugin-simchurn",
+        "ref": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "artifactSha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "version": "2.1.0",
+        "minServerVersion": "1.0.0",
+        "verified": false,
+        "deprecated": false,
+        "yanked": false,
+        "author": "detain",
+        "tags": [
+          "sim"
+        ],
+        "summary": "Stationary release description"
+      },
+      {
+        "author": "old-dev-author",
+        "tags": [
+          "sim",
+          "zz-churn"
+        ],
+        "name": "phlix-plugin-simchurn",
+        "title": "Sim Simchurn",
+        "type": "metadata-provider",
+        "repo": "https://github.com/detain/phlix-plugin-simchurn",
+        "ref": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "artifactSha256": "1111111111111111111111111111111111111111111111111111111111111111",
+        "version": "dev",
+        "minServerVersion": "1.0.0",
+        "verified": false,
+        "deprecated": false,
+        "yanked": false
+      }
+    ]
+  },
+  "discovery": [
+    "phlix-plugin-simchurn"
+  ],
+  "allowlist": {
+    "admit": [
+      "phlix-plugin-simchurn"
+    ],
+    "pending": [],
+    "retired": []
+  },
+  "state": {
+    "phlix-plugin-simchurn": {
+      "ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "sha256": "9999999999999999999999999999999999999999999999999999999999999999",
+      "manifest": {
+        "name": "phlix-plugin-simchurn",
+        "type": "metadata-provider",
+        "version": "9.9.9",
+        "phlix_min_server_version": "1.0.0"
+      },
+      "topics": [
+        "sim"
+      ],
+      "tagged": {
+        "ref": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "name": "v2.1.0",
+        "manifest": {
+          "name": "phlix-plugin-simchurn",
+          "type": "metadata-provider",
+          "version": "2.1.0",
+          "phlix_min_server_version": "1.0.0"
+        }
+      }
+    }
+  }
+}

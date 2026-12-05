@@ -1,0 +1,46 @@
+{
+  "comment": "S-registry-09 scenario 'new-name first appearance': phlix-plugin-simnew is discovered, admitted and tag-verified, but the baseline catalog has NEVER carried the name — the merge must mint a fresh release row (1.0.0, author from the TAGGED manifest) plus a fresh dev row (author from the HEAD manifest), no carry from anywhere. Feeds the CI sim-output contract (double-run byte identity + jq gate + jsonschema) alongside roll_forward.json, stale_remove.json and dev_churn.json.",
+  "plugins": {
+    "schemaVersion": 2,
+    "name": "Phlix Plugin Catalog",
+    "description": "Fixture baseline catalog",
+    "homepage": "https://github.com/detain/phlix-plugins",
+    "plugins": []
+  },
+  "discovery": [
+    "phlix-plugin-simnew"
+  ],
+  "allowlist": {
+    "admit": [
+      "phlix-plugin-simnew"
+    ],
+    "pending": [],
+    "retired": []
+  },
+  "state": {
+    "phlix-plugin-simnew": {
+      "ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "manifest": {
+        "name": "phlix-plugin-simnew",
+        "type": "metadata-provider",
+        "version": "9.9.9",
+        "phlix_min_server_version": "1.0.0"
+      },
+      "topics": [
+        "sim"
+      ],
+      "tagged": {
+        "ref": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "name": "v1.0.0",
+        "manifest": {
+          "name": "phlix-plugin-simnew",
+          "type": "metadata-provider",
+          "version": "1.0.0",
+          "phlix_min_server_version": "1.0.0"
+        }
+      }
+    }
+  }
+}

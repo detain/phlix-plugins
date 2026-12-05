@@ -1941,6 +1941,34 @@ if ($SIM !== null) {
     // write-back above only fires when something changed — a no-op merge run
     // still needs a jq-gateable --out). The encode is byte-identical to the
     // live path: same flags, same indent-halving.
+    //
+    // S-registry-09 output finalization: emit every entry in the updater's
+    // own fresh-mint key order (the merge site above: name..yanked,
+    // [deprecationMessage], author, tags, [summary], [description]) so the
+    // output bytes cannot depend on the key arrangement the fixture rows were
+    // authored with — carry paths keep input order, which is stable per run
+    // but not stable across fixture edits. Unknown keys append in sorted
+    // order. The live write-back above is untouched: committed catalog bytes
+    // never move because of this.
+    $simCanonicalKeys = [
+        'name', 'title', 'type', 'repo', 'ref', 'artifactSha256', 'version',
+        'minServerVersion', 'verified', 'deprecated', 'yanked', 'deprecationMessage',
+        'author', 'tags', 'summary', 'description',
+    ];
+    $plugins['plugins'] = array_map(
+        static function (array $entry) use ($simCanonicalKeys): array {
+            $ordered = [];
+            foreach ($simCanonicalKeys as $simKey) {
+                if (array_key_exists($simKey, $entry)) {
+                    $ordered[$simKey] = $entry[$simKey];
+                }
+            }
+            $rest = array_diff_key($entry, array_flip($simCanonicalKeys));
+            ksort($rest);
+            return $ordered + $rest;
+        },
+        $plugins['plugins']
+    );
     $simJson = json_encode($plugins, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
     if ($simJson === false) {
         fwrite(STDERR, "FATAL(sim): could not encode the final catalog\n");

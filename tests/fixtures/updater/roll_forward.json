@@ -1,0 +1,86 @@
+{
+  "comment": "S-registry-09 scenario 'roll-forward': the newest tag moves 1.0.0 -> 1.3.0 over a monotonic ('ahead') lineage, so exactly one release row remains, its version/ref/artifactSha256 follow the tag, curated text carries (summary from the stale row, author from the TAGGED manifest per S-registry-24) and verified=false survives without a TRUST flip. The dev row is pinned at HEAD so the scenario stays dominated by the release. Feeds the CI sim-output contract.",
+  "plugins": {
+    "schemaVersion": 2,
+    "name": "Phlix Plugin Catalog",
+    "description": "Fixture baseline catalog",
+    "homepage": "https://github.com/detain/phlix-plugins",
+    "plugins": [
+      {
+        "name": "phlix-plugin-simroll",
+        "title": "Sim Simroll",
+        "type": "metadata-provider",
+        "repo": "https://github.com/detain/phlix-plugin-simroll",
+        "ref": "cccccccccccccccccccccccccccccccccccccccc",
+        "artifactSha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "version": "1.0.0",
+        "minServerVersion": "1.0.0",
+        "verified": false,
+        "deprecated": false,
+        "yanked": false,
+        "author": "detain",
+        "tags": [
+          "sim"
+        ],
+        "summary": "Roll-forward carried description"
+      },
+      {
+        "name": "phlix-plugin-simroll",
+        "title": "Sim Simroll",
+        "type": "metadata-provider",
+        "repo": "https://github.com/detain/phlix-plugin-simroll",
+        "ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "artifactSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "version": "dev",
+        "minServerVersion": "1.0.0",
+        "verified": false,
+        "deprecated": false,
+        "yanked": false,
+        "author": "detain",
+        "tags": [
+          "sim"
+        ]
+      }
+    ]
+  },
+  "discovery": [
+    "phlix-plugin-simroll"
+  ],
+  "allowlist": {
+    "admit": [
+      "phlix-plugin-simroll"
+    ],
+    "pending": [],
+    "retired": []
+  },
+  "state": {
+    "phlix-plugin-simroll": {
+      "ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "manifest": {
+        "name": "phlix-plugin-simroll",
+        "type": "metadata-provider",
+        "version": "9.9.9",
+        "phlix_min_server_version": "1.0.0"
+      },
+      "topics": [
+        "sim"
+      ],
+      "tagged": {
+        "ref": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "name": "v1.3.0",
+        "manifest": {
+          "name": "phlix-plugin-simroll",
+          "type": "metadata-provider",
+          "version": "1.3.0",
+          "phlix_min_server_version": "1.0.0",
+          "author": "sim-roll-author"
+        }
+      }
+    }
+  },
+  "lineage": {
+    "phlix-plugin-simroll cccccccccccccccccccccccccccccccccccccccc eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee": "ahead"
+  }
+}

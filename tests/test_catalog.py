@@ -4177,6 +4177,106 @@ class TestUpdaterSimFixtures:
         assert r.returncode == 2, r.stdout + r.stderr
         assert "FATAL(sim)" in r.stderr
 
+    # --- S-registry-09 (phlix-plugins-010/-014): OUTPUT validation ----------
+    # The four scenario fixtures in tests/fixtures/updater/ {new-name first
+    # appearance, roll-forward, stale removal, dev churn} carry the sim-output
+    # contract: idempotent double-run byte identity, both catalog validators on
+    # every output, and canonical entry key order. The updater-sim job in
+    # .github/workflows/validate-catalog.yml runs exactly these laws in CI;
+    # the tests here keep the contract visible locally.
+    SIM_CONTRACT_FIXTURES = ("new_name", "roll_forward", "stale_remove", "dev_churn")
+    SIM_CANONICAL_KEY_ORDER = (
+        "name", "title", "type", "repo", "ref", "artifactSha256", "version",
+        "minServerVersion", "verified", "deprecated", "yanked", "deprecationMessage",
+        "author", "tags", "summary", "description",
+    )
+
+    @staticmethod
+    def _run_sim_bytes(repo_root, fixture, out_path):
+        """Run --sim exactly once and return the RAW bytes of the output document."""
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        r = subprocess.run(
+            ["php", str(repo_root / "scripts" / "update-checksums.php"), "--sim",
+             "--fixtures", str(repo_root / "tests" / "fixtures" / "updater" / f"{fixture}.json"),
+             "--out", str(out_path), "--log", str(out_path.with_suffix(".log"))],
+            cwd=str(repo_root), capture_output=True, text=True, timeout=120,
+        )
+        assert r.returncode == 0, r.stderr[-500:]
+        return out_path.read_bytes()
+
+    def test_updater_sim_output_double_run_is_byte_identical(self, repo_root, tmp_path):
+        """Idempotency double-run: the same sim over the same fixture twice must
+        emit the same bytes — a clock, a pid, a scratch path or state leaking
+        between runs all redden here (phlix-plugins-014)."""
+        for fixture in self.SIM_CONTRACT_FIXTURES:
+            first = self._run_sim_bytes(repo_root, fixture, tmp_path / fixture / "run-a.json")
+            second = self._run_sim_bytes(repo_root, fixture, tmp_path / fixture / "run-b.json")
+            assert first == second, f"{fixture}: --sim output changed between identical runs"
+
+    def test_updater_sim_output_passes_schema(self, repo_root, tmp_path, schema_json):
+        """Every scenario output is a catalog the human-lane validator accepts:
+        jsonschema against plugins.schema.json, no venue tooling needed."""
+        for fixture in self.SIM_CONTRACT_FIXTURES:
+            raw = self._run_sim_bytes(repo_root, fixture, tmp_path / fixture / "out.json")
+            jsonschema.validate(json.loads(raw), schema_json)
+
+    def test_updater_sim_output_all_pass_catalog_gate(self, repo_root, tmp_path):
+        """Same law, blocking machine lane: the jq gate every catalog push runs
+        must accept each sim output verbatim."""
+        jq = shutil.which("jq")
+        if jq is None:
+            pytest.skip("jq binary unavailable in this venue")
+        for fixture in self.SIM_CONTRACT_FIXTURES:
+            out_path = tmp_path / fixture / "out.json"
+            self._run_sim_bytes(repo_root, fixture, out_path)
+            r = subprocess.run(
+                [jq, "-e", "-r", "-f", str(repo_root / "scripts" / "catalog-gate.jq"), str(out_path)],
+                cwd=str(repo_root), capture_output=True, text=True, timeout=60,
+            )
+            assert r.returncode == 0, f"{fixture}: sim output fails the catalog gate: {r.stderr}"
+
+    def test_updater_sim_output_entries_are_in_canonical_key_order(self, repo_root, tmp_path):
+        """Output finalization: the sim emits every entry in the updater's fresh-
+        mint key order. dev_churn.json's baseline dev row is authored with
+        SCRAMBLED keys, so if the emitted rows never reorder, nothing pins the
+        normalizer."""
+        for fixture in self.SIM_CONTRACT_FIXTURES:
+            raw = self._run_sim_bytes(repo_root, fixture, tmp_path / fixture / "out.json")
+            for entry in json.loads(raw)["plugins"]:
+                present = [key for key in self.SIM_CANONICAL_KEY_ORDER if key in entry]
+                assert list(entry) == present, (
+                    f"{fixture}: key order drifted for {entry['name']}@{entry['version']}"
+                )
+
+    def test_updater_sim_output_scenario_shapes(self, repo_root, tmp_path):
+        """The four fixtures exercise four DISTINCT output shapes — the contract
+        must not silently degrade into one path run four times."""
+        new = json.loads(self._run_sim_bytes(repo_root, "new_name", tmp_path / "new_name" / "out.json"))
+        rows = self._entries(new, "phlix-plugin-simnew")
+        assert [e["version"] for e in rows] == ["1.0.0", "dev"]
+        assert rows[0]["ref"] == "e" * 40 and rows[0]["artifactSha256"] == "f" * 64
+        assert rows[1]["ref"] == "a" * 40 and rows[1]["artifactSha256"] == "0" * 64
+
+        rolled = json.loads(self._run_sim_bytes(repo_root, "roll_forward", tmp_path / "roll_forward" / "out.json"))
+        releases = self._releases(self._entries(rolled, "phlix-plugin-simroll"))
+        assert [e["version"] for e in releases] == ["1.3.0"]
+        assert releases[0]["ref"] == "e" * 40 and releases[0]["artifactSha256"] == "f" * 64
+        assert releases[0]["author"] == "sim-roll-author"
+        assert releases[0]["summary"] == "Roll-forward carried description"
+        assert releases[0]["verified"] is False
+
+        stale = json.loads(self._run_sim_bytes(repo_root, "stale_remove", tmp_path / "stale_remove" / "out.json"))
+        stale_rows = self._releases(self._entries(stale, "phlix-plugin-simstale"))
+        assert [e["version"] for e in stale_rows] == ["2.0.0"]
+        assert stale_rows[0]["verified"] is True
+
+        churned = json.loads(self._run_sim_bytes(repo_root, "dev_churn", tmp_path / "dev_churn" / "out.json"))
+        entries = self._entries(churned, "phlix-plugin-simchurn")
+        assert [e["version"] for e in entries] == ["2.1.0", "dev"]
+        assert entries[0]["ref"] == "e" * 40  # stationary release stays put
+        assert entries[1]["ref"] == "a" * 40 and entries[1]["artifactSha256"] == "9" * 64
+        assert entries[1]["author"] == "detain"  # the HEAD manifest speaks, not the stale row
+
 
 class TestRefusalVocabulary:
     """S-registry-27 / phlix-plugins-038: one refusal vocabulary across the

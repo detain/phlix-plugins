@@ -30,6 +30,11 @@ name: Validate catalog
 #      resolve, silently. Plain git/shell — no Python executes here (estate
 #      PHP-first CI law); the leg rides the schema job so it runs on schedule
 #      events too (review phlix-plugins-023).
+#   6. (push/same-repo PRs only — it executes repo PHP, like the pytest leg
+#      below) updater sim-output contract: run the --sim merge over the four
+#      scenario fixtures twice, require byte-identical outputs, and pass each
+#      output through both catalog validators (jq gate + jsonschema). See the
+#      updater-sim job at the foot of this file (S-registry-09).
 #
 # Trust-model containment (review phlix-plugins__seceng M-06):
 #   - Push triggers are scoped to master: a branch push elsewhere (or in a fork's
@@ -461,3 +466,49 @@ jobs:
             exit 1
           fi
           echo "All ${checked} pinned plugin manifests satisfy the manifest schema."
+
+  updater-sim:
+    name: Updater sim output (double-run)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10  # (M-PHLIX-PLUGINS-09)
+    # S-registry-09 (phlix-plugins-010/-014): validate the updater's OUTPUT, not
+    # just the committed catalog. Run the --sim merge over the four scenario
+    # fixtures {new-name first appearance, roll-forward, stale removal, dev
+    # churn} TWICE and require byte-identical outputs (a clock, pid or leaked
+    # state across identical runs reddens here), then pass each output through
+    # BOTH catalog validators: the repo-authored jq gate AND the human-lane
+    # jsonschema check against plugins.schema.json. This job EXECUTES repo PHP
+    # (update-checksums.php) over repo fixtures, so it rides the pytest leg's
+    # containment: pushes and SAME-REPO PRs only. tests/test_catalog.py mirrors
+    # every law so the contract is visible locally too.
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Install validator deps
+        run: python -m pip install -q --require-hashes -r requirements-test.txt
+      - name: Sim fixture set — double-run byte identity, jq gate, jsonschema
+        run: |
+          set -euo pipefail
+          command -v php >/dev/null 2>&1 || { echo '::error::php missing from runner image'; exit 1; }
+          ran=0
+          for fixture in new_name roll_forward stale_remove dev_churn; do
+            src="tests/fixtures/updater/${fixture}.json"
+            test -f "${src}" || { echo "::error::missing sim fixture ${src}"; exit 1; }
+            php scripts/update-checksums.php --sim --fixtures "${src}" \
+              --out "/tmp/sim-${fixture}-1.json" --log "/tmp/sim-${fixture}-1.log" >/dev/null
+            php scripts/update-checksums.php --sim --fixtures "${src}" \
+              --out "/tmp/sim-${fixture}-2.json" --log "/tmp/sim-${fixture}-2.log" >/dev/null
+            cmp "/tmp/sim-${fixture}-1.json" "/tmp/sim-${fixture}-2.json" \
+              || { echo "::error::${fixture}: --sim outputs differ between identical runs"; exit 1; }
+            jq -e -r -f scripts/catalog-gate.jq "/tmp/sim-${fixture}-1.json" >/dev/null \
+              || { echo "::error::${fixture}: sim output fails the jq catalog gate"; exit 1; }
+            python -c 'import json, jsonschema, sys; jsonschema.validate(json.load(open(sys.argv[1])), json.load(open("plugins.schema.json")))' \
+              "/tmp/sim-${fixture}-1.json" \
+              || { echo "::error::${fixture}: sim output fails plugins.schema.json (jsonschema)"; exit 1; }
+            ran=$((ran + 1))
+          done
+          [ "${ran}" -eq 4 ] || { echo "::error::sim contract ran ${ran} of 4 fixtures — refusing a vacuous pass"; exit 1; }
+          echo "Updater sim output contract green: 4 fixtures x (double-run bytes, jq gate, jsonschema)."
