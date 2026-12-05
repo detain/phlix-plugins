@@ -110,15 +110,15 @@
           "type": "boolean"
         },
         "deprecated": {
-          "description": "Catalog metadata only: whether the catalog maintainer marks this entry deprecated. The current server does not parse this field at all — it neither warns operators nor changes installability; author-side vocabulary reserved for a future server-side deprecation surface.",
+          "description": "Catalog metadata only: whether the catalog maintainer marks this entry deprecated. The current server does not parse this field at all and it changes no installability; automation CARRIES the flag across roll-forwards and dev refreshes instead of re-deciding it (phlix-plugins-011), and the catalog gate refuses a deprecated entry that carries no deprecationMessage. Author-side vocabulary reserved for a future server-side deprecation surface.",
           "type": "boolean"
         },
         "yanked": {
-          "description": "Catalog metadata only: whether this plugin version has been withdrawn by the catalog maintainer. The current server does not parse this field and does not hide entries from the listing — same reserved-vocabulary status as deprecated.",
+          "description": "Catalog metadata only: whether this plugin version has been withdrawn by the catalog maintainer. The current server does not parse this field and does not hide entries from the listing — same reserved-vocabulary status as deprecated, and the same automation posture: the roll-forward and dev refresh carry the flag rather than re-deciding it (phlix-plugins-011).",
           "type": "boolean"
         },
         "deprecationMessage": {
-          "description": "Catalog metadata only: human-readable message intended for deprecated/yanked entries (explains why and what to use instead). No current server or admin-UI surface parses this field.",
+          "description": "Catalog metadata only: human-readable message intended for deprecated/yanked entries (explains why and what to use instead). No current server or admin-UI surface parses this field. The catalog gate requires a non-blank value whenever deprecated is true (phlix-plugins-011), and the updater carries it alongside the flags instead of wiping it.",
           "type": "string"
         },
         "author": {

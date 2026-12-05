@@ -15,6 +15,10 @@
 #   * plugins.json is unparseable (jq itself exits non-zero on bad JSON),
 #   * .plugins is missing/not an array/EMPTY — a zero-entry loop is never a
 #     validation (vacuous-pass refusal, review phlix-plugins__devops M-03),
+#   * an entry marks deprecated:true without a non-blank deprecationMessage —
+#     the updater CARRIES lifecycle curation and never re-decides it, so this
+#     arm is the last line against a bare flag shipping with no human "why"
+#     (phlix-plugins-011 / S-registry-10),
 #   * an entry violates the plugins.schema.json core shape: required fields
 #     (minServerVersion included, M-PHLIX-PLUGINS-13),
 #     name/ref/artifactSha256/repo/version patterns, type enum, the tags
@@ -225,6 +229,12 @@ def repo_basename: sub("/$"; "") | capture("/(?<b>[^/]+)$").b;
     + ([$mislabel[] | (.name + " -> " + .repo)] | join(", "))
     | halt_error(1)
   else . end
+| ([$p[] | select(.deprecated == true and ((.deprecationMessage // "") | test("^\\s*$")))]) as $flagless
+| if ($flagless | length) > 0 then
+    "REFUSE: deprecated entries with no deprecationMessage — a lifecycle flag must carry its human explanation (the updater carries the trio; the author sets it; phlix-plugins-011): "
+    + ([$flagless[] | (.name + "@" + .version)] | join(", "))
+    | halt_error(1)
+  else . end
 | ($p | map([.name, .version])) as $pairs
 | ($p | sort_by([.name, (if .version == "dev" then 1 else 0 end), .version])) as $sorted
 | ([$p | group_by(.name)[] | select(length > 2) | .[0].name]) as $overcap
@@ -266,5 +276,5 @@ def repo_basename: sub("/$"; "") | capture("/(?<b>[^/]+)$").b;
     + ($retiredPresent | join(", "))
     | halt_error(1)
   else
-    "OK: \($pairs | length) entries — valid JSON, canonical order (name, dev-last within name, version tie-break), full schema-parity shape mirror clean at both levels (top-level schemaVersion/name/closed keys, entry types/patterns/known keys incl. maxServerVersion and the boolean flags, dev-never-verified, channel consistency), no duplicate (name, version) pairs, name matches repo basename (NAME_BASENAME_OVERRIDES consulted), no name exceeds the two-entry cap (one release + one dev), (name, channel) pairs are unique, no unallowlisted near-duplicate (prefix-containment or hyphen-fold) name pair, and no entry under an owner-retired name."
+    "OK: \($pairs | length) entries — valid JSON, canonical order (name, dev-last within name, version tie-break), full schema-parity shape mirror clean at both levels (top-level schemaVersion/name/closed keys, entry types/patterns/known keys incl. maxServerVersion and the boolean flags, dev-never-verified, channel consistency), no duplicate (name, version) pairs, name matches repo basename (NAME_BASENAME_OVERRIDES consulted), no name exceeds the two-entry cap (one release + one dev), (name, channel) pairs are unique, no unallowlisted near-duplicate (prefix-containment or hyphen-fold) name pair, and no entry under an owner-retired name, and no deprecated entry without a non-blank deprecationMessage."
   end

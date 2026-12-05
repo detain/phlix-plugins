@@ -4704,3 +4704,129 @@ class TestTarHardening:
             "dev digest must stay the tarball-bytes sha256 (S-09 conservation law)"
         assert row["verified"] is False
         assert (state / f"sha256_{self.NAME}.txt").exists()
+
+
+class TestLifecycleCarry:
+    """(phlix-plugins-011 / S-registry-10) Automation no longer decides
+    lifecycle: deprecated/yanked/deprecationMessage are AUTHOR curation.
+
+    The roll-forward carries the trio exactly like curated text does (the
+    lifecycle_carry fixture: a deprecated 1.0.0 is still deprecated at 1.1.0
+    with its message; a yanked dev row keeps its curation through an in-place
+    refresh that legitimately re-decides ONLY verified); a fresh plugin with
+    nothing curated to carry lands unflagged — default-deny, and no message
+    key minted. scripts/catalog-gate.jq gained the paired refusal: a bare
+    deprecated:true without a non-blank deprecationMessage never ships. The
+    schema descriptions state the carried-and-never-re-decided posture;
+    server/admin-UI consumption of the flags stays the routed owner decision.
+    """
+
+    CARRY = "phlix-plugin-lifecarry"
+    FRESH = "phlix-plugin-lifefresh"
+    MSG = "Use phlix-plugin-lifecarry-next instead."
+    DEV_MSG = "Dev builds are withdrawn too."
+
+    def _sim(self, repo_root, tmp_path):
+        return TestUpdaterSimFixtures._run_sim(repo_root, "lifecycle_carry", tmp_path)
+
+    def _row(self, catalog, name, version):
+        rows = [e for e in TestUpdaterSimFixtures._entries(catalog, name)
+                if e["version"] == version]
+        assert len(rows) == 1, f"expected exactly one {name}@{version}"
+        return rows[0]
+
+    def test_lifecycle_flags_and_message_carry_through_roll_forward(self, repo_root, tmp_path):
+        catalog, log = self._sim(repo_root, tmp_path)
+        row = self._row(catalog, self.CARRY, "1.1.0")
+        assert row["verified"] is True
+        assert "verified carry=true" in log  # trust law untouched by this carry
+        assert row["deprecated"] is True, \
+            "roll-forward re-decided a lifecycle flag — automation must carry it"
+        assert row["yanked"] is False
+        assert row["deprecationMessage"] == self.MSG
+        assert row["summary"] == "HAND-AUTHORED lifecycle one-liner."
+
+    def test_lifecycle_curation_survives_dev_refresh(self, repo_root, tmp_path):
+        catalog, log = self._sim(repo_root, tmp_path)
+        dev = self._row(catalog, self.CARRY, "dev")
+        assert dev["ref"] == "a" * 40, "the stale dev ref must have been refreshed"
+        assert "Plugin phlix-plugin-lifecarry dev:" in log
+        assert dev["verified"] is False  # the dev trust floor still applies
+        assert dev["deprecated"] is True
+        assert dev["yanked"] is True
+        assert dev["deprecationMessage"] == self.DEV_MSG
+
+    def test_lifecycle_fresh_plugin_lands_unflagged(self, repo_root, tmp_path):
+        catalog, _log = self._sim(repo_root, tmp_path)
+        for version in ("1.2.0", "dev"):
+            row = self._row(catalog, self.FRESH, version)
+            assert row["deprecated"] is False
+            assert row["yanked"] is False
+            assert "deprecationMessage" not in row, \
+                "nothing curated to carry — a fresh entry must not gain a message key"
+
+    def test_lifecycle_sim_output_passes_catalog_gate(self, repo_root, tmp_path):
+        catalog, _log = self._sim(repo_root, tmp_path)
+        out = tmp_path / "plugins.json"
+        out.write_text(json.dumps(catalog))
+        result = TestCatalogGateNegative._run_gate(repo_root, out)
+        assert result.returncode == 0, result.stderr
+        assert "OK: 4 entries" in result.stdout
+
+    # --- the gate arm: deprecated:true must speak with a non-blank message ---
+
+    def _gate_probe(self, repo_root, tmp_path, overrides):
+        path = tmp_path / "plugins.json"
+        path.write_text(json.dumps(
+            _gate_neg_set_field(0, **overrides)(_gate_neg_catalog())))
+        return TestCatalogGateNegative._run_gate(repo_root, path)
+
+    def test_lifecycle_gate_refuses_flagless_deprecated(self, repo_root, tmp_path):
+        result = self._gate_probe(repo_root, tmp_path, {"deprecated": True})
+        assert result.returncode != 0, "flagless deprecated shipped past the gate"
+        assert "deprecated entries with no deprecationMessage" in result.stderr, \
+            f"refused at the wrong arm: {result.stderr!r}"
+
+    def test_lifecycle_gate_refuses_blank_message(self, repo_root, tmp_path):
+        result = self._gate_probe(repo_root, tmp_path,
+                                  {"deprecated": True, "deprecationMessage": "   "})
+        assert result.returncode != 0
+        assert "deprecated entries with no deprecationMessage" in result.stderr, \
+            f"refused at the wrong arm: {result.stderr!r}"
+
+    def test_lifecycle_gate_accepts_deprecated_with_message(self, repo_root, tmp_path):
+        result = self._gate_probe(repo_root, tmp_path,
+                                  {"deprecated": True, "deprecationMessage": "Use the successor plugin."})
+        assert result.returncode == 0, result.stderr
+        assert "OK: 3 entries" in result.stdout
+
+    def test_lifecycle_gate_does_not_gate_yanked_alone(self, repo_root, tmp_path):
+        # The explanation requirement is the DEPRECATED flag's law (the refusal
+        # the step names); a yanked mark must not be forced into that arm.
+        result = self._gate_probe(repo_root, tmp_path, {"yanked": True})
+        assert result.returncode == 0, result.stderr
+        assert "OK: 3 entries" in result.stdout
+
+    def test_lifecycle_schema_descriptions_document_the_carry(self, repo_root):
+        schema = json.loads((repo_root / "plugins.schema.json").read_text())
+        props = schema["$defs"]["plugin"]["properties"]
+        deprecated = props["deprecated"]["description"]
+        yanked = props["yanked"]["description"]
+        message = props["deprecationMessage"]["description"]
+        for desc in (deprecated, yanked, message):
+            assert "metadata only" in desc.lower()
+        assert "carries" in deprecated.lower() and "gate refuses" in deprecated.lower()
+        assert "carry" in yanked.lower()
+        assert "requires a non-blank value" in message.lower()
+        assert "carries it alongside the flags" in message.lower()
+
+    def test_lifecycle_updater_states_the_carry_law(self, repo_root):
+        source = (repo_root / "scripts/update-checksums.php").read_text()
+        assert "carryLifecycleBool(" in source
+        assert "carryLifecycleMessage(" in source
+        assert "Lifecycle flags (deprecated/" in source  # header docblock law
+        # The dev wipe is gone: exactly the fresh-dev default-deny assignment
+        # remains as a hardcoded false, and the release path carries instead.
+        assert source.count("$entry['deprecated'] = false;") == 1
+        assert source.count("$entry['yanked'] = false;") == 1
+        assert source.count("$entry['deprecated'] = carryLifecycleBool($oldEntries, 'deprecated');") == 1

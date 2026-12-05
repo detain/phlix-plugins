@@ -26,7 +26,9 @@
  * roll-forward spanning more than the cap resets trust the same way
  * (phlix-plugins-005); dev entries are never verified;
  * stale release rows are removed on roll-forward; and retired allowlist
- * names are the one lawful bot-side prune.
+ * names are the one lawful bot-side prune. Lifecycle flags (deprecated/
+ * yanked) and deprecationMessage are author curation: roll-forward and dev
+ * refresh carry them and never re-decide them (phlix-plugins-011).
  */
 declare(strict_types=1);
 
@@ -640,6 +642,39 @@ function carryField(array $entriesWithName, string $field): ?string
     }
     foreach ($entriesWithName as $entry) {
         if (isset($entry[$field]) && is_string($entry[$field])) return $entry[$field];
+    }
+    return null;
+}
+
+function carryLifecycleBool(array $entriesWithName, string $field): bool
+{
+    // phlix-plugins-011 (S-registry-10): deprecated/yanked are author curation,
+    // not automation decisions — the roll-forward carries the flag exactly like
+    // carryField carries curated text: non-dev entries speak first, and the
+    // flag is true only where an author actually set it (absence means false).
+    foreach ($entriesWithName as $entry) {
+        if (($entry['version'] ?? '') !== DEV_VERSION && isset($entry[$field]) && is_bool($entry[$field])) return $entry[$field];
+    }
+    foreach ($entriesWithName as $entry) {
+        if (isset($entry[$field]) && is_bool($entry[$field])) return $entry[$field];
+    }
+    return false;
+}
+
+function carryLifecycleMessage(array $entriesWithName, string $field): ?string
+{
+    // phlix-plugins-011 (S-registry-10): the deprecationMessage rides the flag
+    // it explains. Curated catalog text wins (non-dev first, like carryField);
+    // a value that is not a sane single line — blank, over the schema's 240
+    // chars, or multi-line — is dropped whole, never truncated, so the carry
+    // can never mint a message the schema's ajv leg would then refuse.
+    foreach ($entriesWithName as $entry) {
+        if (($entry['version'] ?? '') !== DEV_VERSION && isset($entry[$field]) && is_string($entry[$field])
+            && trim($entry[$field]) !== '' && strlen($entry[$field]) <= 240 && strpbrk($entry[$field], "\r\n") === false) return $entry[$field];
+    }
+    foreach ($entriesWithName as $entry) {
+        if (isset($entry[$field]) && is_string($entry[$field])
+            && trim($entry[$field]) !== '' && strlen($entry[$field]) <= 240 && strpbrk($entry[$field], "\r\n") === false) return $entry[$field];
     }
     return null;
 }
@@ -1572,8 +1607,16 @@ foreach ($state as $name => $st) {
                 ];
                 $entry['minServerVersion'] = $tagMinServer; // guaranteed by the install-contract gate
                 $entry['verified'] = $carriedVerified;
-                $entry['deprecated'] = false;
-                $entry['yanked'] = false;
+                // phlix-plugins-011 (S-registry-10): lifecycle is author curation
+                // — the roll-forward carries deprecated/yanked/deprecationMessage
+                // and never re-decides them; with nothing curated to carry a
+                // fresh entry lands unflagged (default-deny).
+                $entry['deprecated'] = carryLifecycleBool($oldEntries, 'deprecated');
+                $entry['yanked'] = carryLifecycleBool($oldEntries, 'yanked');
+                $carriedDeprecationMessage = carryLifecycleMessage($oldEntries, 'deprecationMessage');
+                if ($carriedDeprecationMessage !== null) {
+                    $entry['deprecationMessage'] = $carriedDeprecationMessage;
+                }
                 // phlix-plugins-030 (S-registry-24): a fresh release entry carries
                 // the TAGGED manifest's author; 'detain' only when it is silent.
                 $entry['author'] = manifestAuthor($tagManifest);
@@ -1637,8 +1680,9 @@ foreach ($state as $name => $st) {
         $entry['repo'] = 'https://github.com/detain/' . $name;
         $entry['minServerVersion'] = $devMinServer; // guaranteed by the contract gate
         $entry['verified'] = false;
-        $entry['deprecated'] = false;
-        $entry['yanked'] = false;
+        // phlix-plugins-011 (S-registry-10): the dev refresh re-decides TRUST
+        // only — lifecycle curation (deprecated/yanked/deprecationMessage)
+        // rides the copied entry untouched, exactly like the release carry.
         // phlix-plugins-030 (S-registry-24): the dev channel pins HEAD, so the
         // HEAD manifest speaks for it; silent/junk falls back to 'detain'.
         $entry['author'] = manifestAuthor($manifest);
@@ -1668,6 +1712,8 @@ foreach ($state as $name => $st) {
         ];
         $entry['minServerVersion'] = $devMinServer; // guaranteed by the contract gate
         $entry['verified'] = false;
+        // Fresh entry: nothing curated to carry, so the lifecycle trio lands
+        // at its default-deny floor (phlix-plugins-011).
         $entry['deprecated'] = false;
         $entry['yanked'] = false;
         // phlix-plugins-030 (S-registry-24): fresh dev entry — HEAD manifest,

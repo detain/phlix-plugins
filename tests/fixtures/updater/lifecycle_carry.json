@@ -1,0 +1,113 @@
+{
+  "comment": "S-registry-10 lifecycle-carry law (phlix-plugins-011). phlix-plugin-lifecarry is a DEPRECATED verified release at 1.0.0 whose authored deprecationMessage must ride the roll-forward to 1.1.0 (lineage 'ahead', carry survives, no TRUST line); its dev row is yanked with its own message on a STALE ref so the in-place refresh actually writes — the verified=false floor still applies but the lifecycle trio must survive the refresh untouched. phlix-plugin-lifefresh is absent from the baseline catalog: a fresh plugin with nothing curated to carry must land unflagged (deprecated/yanked false, no deprecationMessage key at all) on BOTH the release and dev paths.",
+  "plugins": {
+    "schemaVersion": 2,
+    "name": "Phlix Plugin Catalog",
+    "description": "Fixture baseline catalog",
+    "homepage": "https://github.com/detain/phlix-plugins",
+    "plugins": [
+      {
+        "name": "phlix-plugin-lifecarry",
+        "title": "Sim Lifecarry",
+        "type": "metadata-provider",
+        "repo": "https://github.com/detain/phlix-plugin-lifecarry",
+        "ref": "cccccccccccccccccccccccccccccccccccccccc",
+        "artifactSha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "version": "1.0.0",
+        "minServerVersion": "1.0.0",
+        "verified": true,
+        "deprecated": true,
+        "yanked": false,
+        "deprecationMessage": "Use phlix-plugin-lifecarry-next instead.",
+        "author": "detain",
+        "tags": [
+          "sim"
+        ],
+        "summary": "HAND-AUTHORED lifecycle one-liner."
+      },
+      {
+        "name": "phlix-plugin-lifecarry",
+        "title": "Sim Lifecarry",
+        "type": "metadata-provider",
+        "repo": "https://github.com/detain/phlix-plugin-lifecarry",
+        "ref": "1111111111111111111111111111111111111111",
+        "artifactSha256": "1111111111111111111111111111111111111111111111111111111111111111",
+        "version": "dev",
+        "minServerVersion": "1.0.0",
+        "verified": false,
+        "deprecated": true,
+        "yanked": true,
+        "deprecationMessage": "Dev builds are withdrawn too.",
+        "author": "detain",
+        "tags": [
+          "sim"
+        ]
+      }
+    ]
+  },
+  "discovery": [
+    "phlix-plugin-lifecarry",
+    "phlix-plugin-lifefresh"
+  ],
+  "allowlist": {
+    "admit": [
+      "phlix-plugin-lifecarry",
+      "phlix-plugin-lifefresh"
+    ],
+    "pending": [],
+    "retired": []
+  },
+  "state": {
+    "phlix-plugin-lifecarry": {
+      "ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "manifest": {
+        "name": "phlix-plugin-lifecarry",
+        "type": "metadata-provider",
+        "version": "9.9.9",
+        "phlix_min_server_version": "1.0.0"
+      },
+      "topics": [
+        "sim"
+      ],
+      "tagged": {
+        "ref": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "name": "v1.1.0",
+        "manifest": {
+          "name": "phlix-plugin-lifecarry",
+          "type": "metadata-provider",
+          "version": "1.1.0",
+          "phlix_min_server_version": "1.0.0"
+        }
+      }
+    },
+    "phlix-plugin-lifefresh": {
+      "ref": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "sha256": "5555555555555555555555555555555555555555555555555555555555555555",
+      "manifest": {
+        "name": "phlix-plugin-lifefresh",
+        "type": "metadata-provider",
+        "version": "9.9.9",
+        "phlix_min_server_version": "1.0.0"
+      },
+      "topics": [
+        "sim"
+      ],
+      "tagged": {
+        "ref": "dddddddddddddddddddddddddddddddddddddd01",
+        "sha256": "8888888888888888888888888888888888888888888888888888888888888888",
+        "name": "v1.2.0",
+        "manifest": {
+          "name": "phlix-plugin-lifefresh",
+          "type": "metadata-provider",
+          "version": "1.2.0",
+          "phlix_min_server_version": "1.0.0"
+        }
+      }
+    }
+  },
+  "lineage": {
+    "phlix-plugin-lifecarry cccccccccccccccccccccccccccccccccccccccc eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee": "ahead"
+  }
+}
