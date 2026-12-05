@@ -658,6 +658,26 @@ function pickTitle(mixed $ownTitle, array $entriesForName, string $name): string
     return $carried ?? deriveTitle($name);
 }
 
+function manifestAuthor(mixed $manifest): string
+{
+    // phlix-plugins-030 (S-registry-24): the plugin manifest is the authority
+    // for WHO authored a plugin; 'detain' is the org fallback, used only where
+    // the manifest cannot speak. Unlike summary/description/title — curated
+    // catalog text that automation must never clobber — author has no curated
+    // row source, so every write path consults the manifest (HEAD plugin.json
+    // for the dev channel, the tag-commit plugin.json for releases). The
+    // manifest is an untrusted boundary: a carried author must be a sane
+    // single line <=240 chars — junk is dropped, never truncated (the
+    // summary-mint policy, phlix-plugins-020).
+    if (is_array($manifest) && isset($manifest['author']) && is_string($manifest['author'])) {
+        $author = trim($manifest['author']);
+        if ($author !== '' && strlen($author) <= 240 && strpbrk($author, "\r\n") === false) {
+            return $author;
+        }
+    }
+    return 'detain';
+}
+
 // ---------------------------------------------------------------------------
 // Trust-boundary helpers (review phlix-plugins__seceng M-04)
 // ---------------------------------------------------------------------------
@@ -796,10 +816,15 @@ if (in_array('--fixture-test', $argvList, true)) {
     if ($ftName === '') {
         $ftFail('usage: php scripts/update-checksums.php --fixture-test <name>');
     }
-    if ($ftName !== 'carry_cap') {
+    $ftFixtureFiles = [
+        'carry_cap' => __DIR__ . '/../tests/fixtures/updater/carry_cap.json',
+        // phlix-plugins-030 (S-registry-24): manifest-author carry law, self-pinned.
+        'author_carry' => __DIR__ . '/../tests/fixtures/updater/author_carry.json',
+    ];
+    if (!isset($ftFixtureFiles[$ftName])) {
         $ftFail('unknown fixture-test: ' . $ftName);
     }
-    $ftFixtures = __DIR__ . '/../tests/fixtures/updater/carry_cap.json';
+    $ftFixtures = $ftFixtureFiles[$ftName];
     if (!is_file($ftFixtures)) {
         $ftFail('fixture not found: ' . $ftFixtures);
     }
@@ -813,10 +838,10 @@ if (in_array('--fixture-test', $argvList, true)) {
             }
         }
     };
-    $ftCheck = static function (bool $ok, string $what) use ($ftCleanup, $ftFail): void {
+    $ftCheck = static function (bool $ok, string $what) use ($ftCleanup, $ftFail, $ftName): void {
         if (!$ok) {
             $ftCleanup();
-            $ftFail('carry_cap — ' . $what);
+            $ftFail($ftName . ' — ' . $what);
         }
     };
     $ftCmd = escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg(__FILE__) . ' --sim'
@@ -837,6 +862,31 @@ if (in_array('--fixture-test', $argvList, true)) {
         }
         return null;
     };
+    $ftLogTxt = (string) file_get_contents($ftLog);
+    // phlix-plugins-030 (S-registry-24): the manifest-author carry law,
+    // self-pinned with the same child-sim machinery as carry_cap.
+    if ($ftName === 'author_carry') {
+        $ftAuthor = static function (string $rowName, string $rowVersion, string $expected, string $why) use ($ftRow, $ftCheck): void {
+            $row = $ftRow($rowName, $rowVersion);
+            $ftCheck($row !== null, 'missing row ' . $rowName . '@' . $rowVersion . ' — ' . $why);
+            $ftCheck(is_array($row) && ($row['author'] ?? null) === $expected,
+                $rowName . '@' . $rowVersion . " author must be '" . $expected . "' (" . $why . '), got '
+                . var_export(is_array($row) ? ($row['author'] ?? null) : null, true));
+        };
+        $ftAuthor('phlix-plugin-simauthcarry', '1.2.0', 'octocat', 'fresh release entry must carry the TAGGED manifest author');
+        $ftAuthor('phlix-plugin-simauthcarry', 'dev', 'octocat', 'fresh dev entry must carry the HEAD manifest author');
+        $ftAuthor('phlix-plugin-simauthmissing', '1.0.0', 'detain', 'silent manifest keeps the org fallback');
+        $ftAuthor('phlix-plugin-simauthmissing', 'dev', 'detain', 'silent manifest keeps the org fallback');
+        $ftAuthor('phlix-plugin-simauthjunk', '1.1.0', 'detain', 'multiline junk tagged author is dropped, never truncated');
+        $ftAuthor('phlix-plugin-simauthjunk', 'dev', 'detain', 'whitespace-only HEAD author is dropped');
+        $ftAuthor('phlix-plugin-simauthupsert', '1.1.0', 'alice', 'stationary release upsert converges to the tagged manifest author');
+        $ftAuthor('phlix-plugin-simauthupsert', 'dev', 'alice', 'dev in-place refresh converges to the HEAD manifest author');
+        $ftCheck(substr_count($ftLogTxt, 'TRUST ') === 0, 'author carry must not disturb attestations: expected zero TRUST lines, got ' . substr_count($ftLogTxt, 'TRUST '));
+        $ftCheck(str_contains($ftLogTxt, 'ADD phlix-plugin-simauthcarry@'), 'fresh plugin must be added this run');
+        $ftCleanup();
+        echo 'OK fixture-test author_carry' . PHP_EOL;
+        exit(0);
+    }
     $ftFresh = $ftRow('phlix-plugin-simcapfresh', '1.2.0');
     $ftCheck($ftFresh !== null, 'missing carried release row phlix-plugin-simcapfresh@1.2.0');
     $ftCheck(($ftFresh['verified'] ?? null) === true, 'within-cap roll-forward (2 minor steps) must carry verified=true, got ' . var_export($ftFresh['verified'] ?? null, true));
@@ -855,7 +905,6 @@ if (in_array('--fixture-test', $argvList, true)) {
     $ftUnc = $ftRow('phlix-plugin-simcapuncarrivable', '1.1.0');
     $ftCheck($ftUnc !== null, 'missing ungrammatical-pin release row phlix-plugin-simcapuncarrivable@1.1.0');
     $ftCheck(($ftUnc['verified'] ?? null) === false, 'pin version outside the semver grammar (1.0-fixture -> 1.1.0) fails closed on unbounded age: must reset verified=false, got ' . var_export($ftUnc['verified'] ?? null, true));
-    $ftLogTxt = (string) file_get_contents($ftLog);
     $ftCheck(str_contains($ftLogTxt, 'TRUST phlix-plugin-simcapold: 1.0.0 -> 1.0.4:'), 'capped plugin must emit a TRUST line');
     $ftCheck(str_contains($ftLogTxt, 'carry cap'), 'TRUST line must name the carry cap as the reason');
     $ftCheck(str_contains($ftLogTxt, 'TRUST phlix-plugin-simcapback: 1.0.4 -> 1.0.1:'), 'backwards pin move must emit a TRUST line');
@@ -1439,6 +1488,12 @@ foreach ($state as $name => $st) {
                 $entry['repo'] = 'https://github.com/detain/' . $name;
                 $entry['minServerVersion'] = $tagMinServer;
                 $entry['tags'] = $syncedTags;
+                // phlix-plugins-030 (S-registry-24): author rides the manifest on
+                // EVERY write path, the stationary upsert included — a silent
+                // manifest recomputes to the 'detain' the row already carries
+                // (idempotent no-diff), so only manifests that actually speak
+                // move the field.
+                $entry['author'] = manifestAuthor($tagManifest);
                 if (($entry['verified'] ?? false) === true && $upsertOldRef !== $tagged['sha']) {
                     [$carryOk, $trustNote] = reattestedVerified(true, true, true, true);
                     if ($carryOk === false) {
@@ -1519,7 +1574,9 @@ foreach ($state as $name => $st) {
                 $entry['verified'] = $carriedVerified;
                 $entry['deprecated'] = false;
                 $entry['yanked'] = false;
-                $entry['author'] = 'detain';
+                // phlix-plugins-030 (S-registry-24): a fresh release entry carries
+                // the TAGGED manifest's author; 'detain' only when it is silent.
+                $entry['author'] = manifestAuthor($tagManifest);
                 $entry['tags'] = $syncedTags;
                 $carriedSummary = carryField($oldEntries, 'summary');
                 $carriedDescription = carryField($oldEntries, 'description');
@@ -1582,7 +1639,9 @@ foreach ($state as $name => $st) {
         $entry['verified'] = false;
         $entry['deprecated'] = false;
         $entry['yanked'] = false;
-        $entry['author'] = 'detain';
+        // phlix-plugins-030 (S-registry-24): the dev channel pins HEAD, so the
+        // HEAD manifest speaks for it; silent/junk falls back to 'detain'.
+        $entry['author'] = manifestAuthor($manifest);
         $entry['tags'] = $syncedTags;
         if ($entry !== $oldDevEntry) {
             $oldDevSha = isset($oldDevEntry['artifactSha256']) && is_string($oldDevEntry['artifactSha256']) ? $oldDevEntry['artifactSha256'] : '';
@@ -1611,7 +1670,9 @@ foreach ($state as $name => $st) {
         $entry['verified'] = false;
         $entry['deprecated'] = false;
         $entry['yanked'] = false;
-        $entry['author'] = 'detain';
+        // phlix-plugins-030 (S-registry-24): fresh dev entry — HEAD manifest,
+        // 'detain' fallback only.
+        $entry['author'] = manifestAuthor($manifest);
         $entry['tags'] = $syncedTags;
         $plugins['plugins'][] = $entry;
         $byKey[$devKey] = count($plugins['plugins']) - 1;

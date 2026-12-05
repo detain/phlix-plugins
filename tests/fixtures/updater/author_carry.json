@@ -1,0 +1,167 @@
+{
+  "comment": "S-registry-24 manifest-author carry (phlix-plugins-030): the catalog author comes from the plugin.json manifest, 'detain' is the org fallback used only where the manifest cannot speak. phlix-plugin-simauthcarry is FRESH (no baseline rows): tagged manifest author 'octocat' lands on the new release entry, HEAD manifest author 'octocat' on the new dev entry. phlix-plugin-simauthmissing is FRESH with NO author key in either manifest: both rows get the 'detain' fallback. phlix-plugin-simauthjunk is FRESH with junk authors — tagged 'evil\\nauthor' (multiline) and HEAD '   ' (whitespace-only): dropped whole, never truncated (the summary-mint policy), both rows fall back to 'detain'. phlix-plugin-simauthupsert has existing release 1.1.0 + dev rows authored 'detain' whose tagged/HEAD manifests carry 'alice' with UNMOVED pins: the stationary release upsert and the dev in-place refresh both converge to 'alice' with zero trust churn (no TRUST line may fire — the author is not an attestation). Self-verified by php scripts/update-checksums.php --fixture-test author_carry.",
+  "plugins": {
+    "schemaVersion": 2,
+    "name": "Phlix Plugin Catalog",
+    "description": "Fixture baseline catalog",
+    "homepage": "https://github.com/detain/phlix-plugins",
+    "plugins": [
+      {
+        "name": "phlix-plugin-simauthupsert",
+        "title": "Sim Simauthupsert",
+        "type": "metadata-provider",
+        "repo": "https://github.com/detain/phlix-plugin-simauthupsert",
+        "ref": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "artifactSha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "version": "1.1.0",
+        "minServerVersion": "1.0.0",
+        "verified": true,
+        "deprecated": false,
+        "yanked": false,
+        "author": "detain",
+        "tags": [
+          "sim"
+        ],
+        "summary": "HAND-AUTHORED stationary-upsert one-liner."
+      },
+      {
+        "name": "phlix-plugin-simauthupsert",
+        "title": "Sim Simauthupsert",
+        "type": "metadata-provider",
+        "repo": "https://github.com/detain/phlix-plugin-simauthupsert",
+        "ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "artifactSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "version": "dev",
+        "minServerVersion": "1.0.0",
+        "verified": false,
+        "deprecated": false,
+        "yanked": false,
+        "author": "detain",
+        "tags": [
+          "sim"
+        ]
+      }
+    ]
+  },
+  "discovery": [
+    "phlix-plugin-simauthcarry",
+    "phlix-plugin-simauthmissing",
+    "phlix-plugin-simauthjunk",
+    "phlix-plugin-simauthupsert"
+  ],
+  "allowlist": {
+    "admit": [
+      "phlix-plugin-simauthcarry",
+      "phlix-plugin-simauthmissing",
+      "phlix-plugin-simauthjunk",
+      "phlix-plugin-simauthupsert"
+    ],
+    "pending": [],
+    "retired": []
+  },
+  "state": {
+    "phlix-plugin-simauthcarry": {
+      "ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "manifest": {
+        "name": "phlix-plugin-simauthcarry",
+        "type": "metadata-provider",
+        "version": "9.9.9",
+        "phlix_min_server_version": "1.0.0",
+        "author": "octocat"
+      },
+      "topics": [
+        "sim"
+      ],
+      "tagged": {
+        "ref": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "name": "v1.2.0",
+        "manifest": {
+          "name": "phlix-plugin-simauthcarry",
+          "type": "metadata-provider",
+          "version": "1.2.0",
+          "phlix_min_server_version": "1.0.0",
+          "author": "octocat"
+        }
+      }
+    },
+    "phlix-plugin-simauthmissing": {
+      "ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "manifest": {
+        "name": "phlix-plugin-simauthmissing",
+        "type": "metadata-provider",
+        "version": "9.9.9",
+        "phlix_min_server_version": "1.0.0"
+      },
+      "topics": [
+        "sim"
+      ],
+      "tagged": {
+        "ref": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "name": "v1.0.0",
+        "manifest": {
+          "name": "phlix-plugin-simauthmissing",
+          "type": "metadata-provider",
+          "version": "1.0.0",
+          "phlix_min_server_version": "1.0.0"
+        }
+      }
+    },
+    "phlix-plugin-simauthjunk": {
+      "ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "manifest": {
+        "name": "phlix-plugin-simauthjunk",
+        "type": "metadata-provider",
+        "version": "9.9.9",
+        "phlix_min_server_version": "1.0.0",
+        "author": "   "
+      },
+      "topics": [
+        "sim"
+      ],
+      "tagged": {
+        "ref": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "name": "v1.1.0",
+        "manifest": {
+          "name": "phlix-plugin-simauthjunk",
+          "type": "metadata-provider",
+          "version": "1.1.0",
+          "phlix_min_server_version": "1.0.0",
+          "author": "evil\nauthor"
+        }
+      }
+    },
+    "phlix-plugin-simauthupsert": {
+      "ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "manifest": {
+        "name": "phlix-plugin-simauthupsert",
+        "type": "metadata-provider",
+        "version": "9.9.9",
+        "phlix_min_server_version": "1.0.0",
+        "author": "alice"
+      },
+      "topics": [
+        "sim"
+      ],
+      "tagged": {
+        "ref": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "name": "v1.1.0",
+        "manifest": {
+          "name": "phlix-plugin-simauthupsert",
+          "type": "metadata-provider",
+          "version": "1.1.0",
+          "phlix_min_server_version": "1.0.0",
+          "author": "alice"
+        }
+      }
+    }
+  },
+  "lineage": {}
+}

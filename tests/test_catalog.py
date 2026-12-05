@@ -4110,6 +4110,46 @@ class TestUpdaterSimFixtures:
         assert rows[0]["artifactSha256"] == "0" * 64
         assert "Plugin phlix-plugin-simdev dev:" in log
 
+    def test_updater_fixture_author_carry(self, repo_root, tmp_path):
+        """phlix-plugins-030 (S-registry-24): the manifest is the author
+        authority and 'detain' is the fallback only where the manifest cannot
+        speak. Fresh rows mint from the manifest (tagged
+        for release, HEAD for dev); a silent or junk author (multiline,
+        whitespace-only) is dropped whole, never truncated; a stationary
+        upsert/dev refresh converges the existing row onto the manifest value;
+        and none of this touches an attestation — zero TRUST lines."""
+        catalog, log = self._run_sim(repo_root, "author_carry", tmp_path)
+        carry = self._entries(catalog, "phlix-plugin-simauthcarry")
+        assert self._releases(carry)[0]["author"] == "octocat"
+        assert [e for e in carry if e["version"] == "dev"][0]["author"] == "octocat"
+        assert self._releases(carry)[0]["ref"] == "e" * 40
+        missing = self._entries(catalog, "phlix-plugin-simauthmissing")
+        assert all(e["author"] == "detain" for e in missing), missing
+        junk = self._entries(catalog, "phlix-plugin-simauthjunk")
+        assert self._releases(junk)[0]["author"] == "detain"
+        assert [e for e in junk if e["version"] == "dev"][0]["author"] == "detain"
+        upsert = self._entries(catalog, "phlix-plugin-simauthupsert")
+        release = self._releases(upsert)[0]
+        assert release["author"] == "alice"
+        assert release["verified"] is True
+        assert release["ref"] == "e" * 40
+        assert release.get("summary") == "HAND-AUTHORED stationary-upsert one-liner."
+        assert [e for e in upsert if e["version"] == "dev"][0]["author"] == "alice"
+        assert "TRUST" not in log
+        assert "ADD phlix-plugin-simauthcarry@" in log
+
+    def test_updater_self_test_author_carry_seam(self, repo_root):
+        """The shipped script self-pins the carry law: --fixture-test
+        author_carry drives the same fixture through --sim in a child and
+        exits 0 with its OK line (usage failures still exit 2)."""
+        r = subprocess.run(
+            ["php", str(repo_root / "scripts" / "update-checksums.php"),
+             "--fixture-test", "author_carry"],
+            cwd=str(repo_root), capture_output=True, text=True, timeout=120,
+        )
+        assert r.returncode == 0, r.stdout + r.stderr
+        assert "OK fixture-test author_carry" in r.stdout
+
     def test_updater_sim_output_passes_catalog_gate(self, repo_root, tmp_path):
         """The sim output is the same canonical document CI writes: the
         blocking catalog gate (jq) must pass it verbatim."""
