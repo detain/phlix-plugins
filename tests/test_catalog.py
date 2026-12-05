@@ -60,6 +60,7 @@ in the README and enforced by CI:
 import base64
 import copy
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -2551,8 +2552,17 @@ class TestWorkflowContract:
         subprocess.run([git, "-c", "init.defaultBranch=master", "init", str(work)],
                        check=True, capture_output=True)
 
+        # GitHub runners carry no usable git identity, and these setup commits
+        # inherit the ambient env — pin the fixture identity explicitly (same
+        # values the step-script env below already carries) or the seed commit
+        # dies 128 "empty ident name" on a runner. Reviewers: this widens no
+        # assertion; it makes the fixture hermetic like the step it tests.
+        identity = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com",
+                    "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.com"}
+
         def git_work(*args):
-            subprocess.run([git, "-C", str(work), *args], check=True, capture_output=True)
+            subprocess.run([git, "-C", str(work), *args], check=True,
+                           capture_output=True, env={**os.environ, **identity})
 
         (work / "plugins.json").write_text("{}")
         git_work("add", "plugins.json")
@@ -2567,9 +2577,7 @@ class TestWorkflowContract:
             git_work("tag", tag)
         script = tmp_path / "tag_currency_step.sh"
         script.write_text(self._tag_currency_step(validate_wf))
-        env = {"PATH": f"{git_dir}:/usr/bin:/bin", "HOME": str(tmp_path),
-               "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com",
-               "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.com"}
+        env = {"PATH": f"{git_dir}:/usr/bin:/bin", "HOME": str(tmp_path), **identity}
         return subprocess.run(["bash", str(script)], cwd=work, env=env,
                               capture_output=True, text=True, timeout=60)
 
