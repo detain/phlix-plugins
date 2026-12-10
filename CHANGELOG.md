@@ -8,6 +8,9 @@ wave below shipped behavior breaks with no changelog to point at (review
 updater's own bot commits is deliberately NOT logged here — the git history is
 that record.
 
+## v2.6.0 - 2026-12-10
+Catalog release roll v2.6.0 — 443 commits atop the v2.5.0 peel (50 content + 393 updater checksum rolls): review→fix waves w02L9/w06L10 (machine-derived README table, partial-tarball refusal, verified/deprecated/yanked docs truth, daily re-attestation), the plugins-catalog fix round of 2026-11-11 (cron-window clearing, README truth pass, census/pin-drift tripwires), the Actions-v7 / ajv-formats-3.0.1 / coverage-7.17.3 dependency upgrades, and the registry execution wave (S-registry-02/03/04/05/17/18/28: explicit channel markers + channel-consistency gate law, the updater extracted from the YAML heredoc into scripts/update-checksums.php with a fixture-driven --sim harness, the verified-carry age cap, bare phantom-mint retirement-as-data with its near-duplicate name law, first-release summary minting, and the operator-facing truth pass). Servers pinned to CatalogSourceResolver::OFFICIAL_PINNED_REF='v2.5.0' are unaffected — adopting this snapshot is an explicit server-const change.
+
 ## Unreleased
 
 ### Changed — registry execution wave (S-registry-02/03/04/05/17/18/28, 2026-12-05)
