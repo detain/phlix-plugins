@@ -379,8 +379,12 @@ jobs:
           # KEPT because schemas/manifest.schema.json is byte-identical across
           # that span (tag blobs re-verified: same sha256 at v0.52.0 and
           # v0.59.0) — a contract move would have required bumping both.
+          # 2026-12-16 rotation (dep-wave): v0.59.0 -> v0.60.0, same posture —
+          # the raw fetch at BOTH tags hashes byte-identical to the retained
+          # digest below, so the manifest contract is unmoved and gate behavior
+          # is unchanged; only the schema file's current release anchor moves.
           set -euo pipefail
-          PHLIX_SHARED_REF='v0.59.0'
+          PHLIX_SHARED_REF='v0.60.0'
           MANIFEST_SCHEMA_SHA256='3dd7739c19a942564ee7553245695b1a8cdd07969f467dda5d513ed62a1d8430'
           curl -fsSL --retry 3 --max-time 30 \
             "https://raw.githubusercontent.com/detain/phlix-shared/${PHLIX_SHARED_REF}/schemas/manifest.schema.json" \
