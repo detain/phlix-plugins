@@ -57,6 +57,7 @@ in the README and enforced by CI:
     its exemption in the same wave); the retired-name law itself is pinned by
     TestRetiredCatalogLaw
 """
+import ast
 import base64
 import copy
 import json
@@ -5681,3 +5682,128 @@ class TestLifecycleCarry:
         assert source.count("$entry['deprecated'] = false;") == 1
         assert source.count("$entry['yanked'] = false;") == 1
         assert source.count("$entry['deprecated'] = carryLifecycleBool($oldEntries, 'deprecated');") == 1
+
+
+# ---------------------------------------------------------------------------
+# S-plugins-004 / phlix-plugins-004: the suite's own inventory floor.
+#
+# Everything above this banner is a law about the CATALOG; this one is a law
+# about the SUITE. The suite is the sabotage-guard spine of the repo, and
+# until now it was guarded only by substring pins — nothing counted what the
+# file actually carries. The review recorded a TEST-lane run that deleted
+# TestNearDuplicateGateLaw wholesale and reported "271 passed" green: the
+# whole near-duplicate family retired in silence, which is the amplifier
+# behind plugins-001/002. These meta-tests parse this module's own AST and
+# floor the collected Test* class count plus two named law families,
+# following the `seen >= 8` precedent of TestWorkflowContract's
+# test_all_action_uses_are_sha_pinned.
+#
+# ROTATE-ON-ADD: the literals below are blessed from measurement at landing,
+# so they bite on deletion and on a rename that drops the Test prefix (an
+# uncollected class is a retired class). A step that ADDS a law class or a
+# family member raises its floor in the same commit — this is a ratchet, not
+# a ceiling.
+# ---------------------------------------------------------------------------
+
+
+class TestSuiteInventoryFloor:
+    """(phlix-plugins-004 / S-plugins-004) Floor the suite's own inventory.
+
+    AST-based rather than binary-dependent: the point is to notice a law that
+    is no longer there, so the check must run on every green-path CI job and
+    must never be one of the legs that skips when php/jq/git are missing."""
+
+    # Wholesale-class-deletion floor, blessed from the LANDED inventory (this
+    # class included): the review-time file carried 32 Test* classes and the
+    # shipped steps rotated it up. Measuring after the addition is what makes
+    # the plant work — a floor copied from the pre-edit count would still be
+    # met by the very deletion it exists to catch.
+    CLASS_FLOOR = 34
+
+    # The guard is never a witness for the family it guards: its own method
+    # names carry the family words, so they are excluded from the counts.
+    SELF_CLASS = "TestSuiteInventoryFloor"
+
+    # near-duplicate family (plugins-019): the refusals of the prefix /
+    # hyphen-fold tripwire and its two-view exemption ledger — at landing
+    # exactly the eight members of TestNearDuplicateGateLaw.
+    NEAR_DUP_RE = re.compile(r"near_dup|near_duplicate")
+    NEAR_DUP_FLOOR = 8
+
+    # retag/trust family (plugins-008/011): the pins that stop a recreated
+    # tag from silently re-minting install bytes and that hold the trust
+    # boundary — at landing test_trust_boundary_guards_are_carried,
+    # test_updater_log_sanitizes_untrusted_strings,
+    # test_updater_fixture_release_lineage_ahead_and_missing and
+    # test_updater_fixture_same_version_repin_resets_trust.
+    RETAG_TRUST_RE = re.compile(r"retag|repin|lineage|trust")
+    RETAG_TRUST_FLOOR = 4
+
+    @staticmethod
+    def _law_classes(repo_root):
+        """(class name, [test method name]) for every top-level Test* class of
+        this module, read from the module's own source AST."""
+        source = (repo_root / "tests" / "test_catalog.py").read_text()
+        tree = ast.parse(source)
+        return [
+            (
+                node.name,
+                [
+                    fn.name
+                    for fn in node.body
+                    if isinstance(fn, ast.FunctionDef) and fn.name.startswith("test_")
+                ],
+            )
+            for node in tree.body
+            if isinstance(node, ast.ClassDef) and node.name.startswith("Test")
+        ]
+
+    def _family(self, repo_root, pattern):
+        """`Class.method` names of every test whose method matches `pattern`,
+        the guard class itself excluded (its own names carry the family words)."""
+        return sorted(
+            f"{name}.{fn}"
+            for name, fns in self._law_classes(repo_root)
+            if name != self.SELF_CLASS
+            for fn in fns
+            if pattern.search(fn)
+        )
+
+    def test_collected_law_classes_meet_the_floor(self, repo_root):
+        """Deleting an entire Test* class must redden the run, not simply lower
+        the count of what passes: the inventory itself is now a pinned law."""
+        names = sorted(name for name, _ in self._law_classes(repo_root))
+        assert len(names) >= self.CLASS_FLOOR, (
+            f"expected at least {self.CLASS_FLOOR} Test* law classes, found "
+            f"{len(names)} — a class was deleted wholesale or renamed off the "
+            f"Test prefix (uncollected is retired). Present: {names}"
+        )
+
+    def test_near_duplicate_family_meets_the_floor(self, repo_root):
+        """(finding plugins-004 plant) The near-duplicate refusals are the
+        family a lane actually deleted once; floor them by name so that
+        deletion is a red run whatever else survives around it."""
+        members = self._family(repo_root, self.NEAR_DUP_RE)
+        assert len(members) >= self.NEAR_DUP_FLOOR, (
+            f"expected at least {self.NEAR_DUP_FLOOR} near-duplicate law "
+            f"tests, found {len(members)} — the near-duplicate tripwire is "
+            f"being retired. Survivors: {members}"
+        )
+
+    def test_retag_trust_family_meets_the_floor(self, repo_root):
+        """The retag/trust family spans two classes (workflow pins + updater
+        fixtures), so it is floored by method name rather than by class: no
+        single class deletion can retire the recreated-tag law."""
+        members = self._family(repo_root, self.RETAG_TRUST_RE)
+        assert len(members) >= self.RETAG_TRUST_FLOOR, (
+            f"expected at least {self.RETAG_TRUST_FLOOR} retag/trust law "
+            f"tests, found {len(members)} — the recreated-tag / trust-boundary "
+            f"law is being retired. Survivors: {members}"
+        )
+
+    def test_no_law_class_is_empty_of_tests(self, repo_root):
+        """A count floor is only worth what it counts: a stubbed Test* shell
+        keeps the inventory green while retiring every law that was inside
+        it, so a class must still carry at least one test_ method."""
+        empty = sorted(name for name, fns in self._law_classes(repo_root) if not fns)
+        assert not empty, f"Test* class carrying no test_ method: {empty}"
