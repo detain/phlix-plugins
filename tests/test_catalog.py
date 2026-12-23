@@ -1575,16 +1575,25 @@ class TestWorkflowContract:
         and require exact equality: a silent version float breaks the M-07
         toolchain law, a dropped --spec=draft2020 or -c ajv-formats breaks a
         documented landmine, and a deleted step silently drops the gate.
-        Every one of those must redden the suite and force a lockstep edit."""
+        Every one of those must redden the suite and force a lockstep edit.
+        (r1 fix) The extraction is scoped to the schema job and the step name
+        must be unique file-wide — a duplicate-named decoy carrying the exact
+        invocation cannot stand in for the real leg (same guard idiom as the
+        tag-currency contract below)."""
         marker = (
             "      - name: Validate plugins.json against plugins.schema.json\n"
             "        run: |\n"
         )
-        i = validate_wf.index(marker) + len(marker)
-        nxt = validate_wf.find("\n      - name: ", i)
-        end = nxt if nxt != -1 else len(validate_wf)
+        assert validate_wf.count(marker) == 1, \
+            "duplicate-named ajv step: the positional pin could be decoyed"
+        schema_slice = validate_wf[validate_wf.index("\n  schema:\n"):
+                                   validate_wf.index("\n  pytest:")]
+        assert marker in schema_slice, "ajv step left the schema job"
+        i = schema_slice.index(marker) + len(marker)
+        nxt = schema_slice.find("\n      - name: ", i)
+        end = nxt if nxt != -1 else len(schema_slice)
         body = "\n".join(ln[10:] if ln.startswith(" " * 10) else ln
-                         for ln in validate_wf[i:end].splitlines())
+                         for ln in schema_slice[i:end].splitlines())
         cmds = [ln for ln in body.splitlines()
                 if ln.strip() and not self._is_comment(ln)]
         flat = " ".join(" ".join(ln.rstrip().removesuffix("\\") for ln in cmds).split())
