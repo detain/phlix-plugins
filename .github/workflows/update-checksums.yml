@@ -1,8 +1,18 @@
 name: Update Checksums
 
 on:
-  repository_dispatch:
-    types: [plugin-push]
+  # plugins-020 / S-plugins-014: the `repository_dispatch` type `plugin-push`
+  # trigger is RETIRED — the 6-hourly cron and master pushes stand alone. The
+  # alternative arm (an initiator allowlist gate) was landed first at 528b75af
+  # and review r1 found it broke the estate: not one of the eight plugin repos'
+  # .github/workflows/dispatch.yml posts client_payload.initiator, so the guard
+  # refused every live dispatch — fail-closed, but a dead channel the README
+  # still prescribed. Curing it that way means eight sender edits in repos
+  # outside this one; dropping the key means none, and a stranded dispatch POST
+  # now returns 204 and starts nothing instead of going red for no reason.
+  # Pinned by tests/test_catalog.py TestDispatchInitiatorGuard: no
+  # repository_dispatch key, no surviving guard step or allowlist artifact, and
+  # re-adding the trigger without the guard reddens the fork pin.
   push:
     # master is the only branch this catalog repo has (M-PHLIX-PLUGINS-02): a dead
     # `main` entry here implied mixed-branch semantics the updater never had —
@@ -12,8 +22,8 @@ on:
   schedule:
     - cron: '0 */6 * * *'
 
-# Coalesce overlapping updater runs (review CAT-2): dispatch bursts, master
-# pushes and the 6h cron can otherwise race on the same catalog commit. Queue,
+# Coalesce overlapping updater runs (review CAT-2): master pushes and the 6h
+# cron can otherwise race on the same catalog commit. Queue,
 # never cancel — an in-flight run may be mid-push.
 concurrency:
   group: update-checksums
@@ -69,46 +79,6 @@ jobs:
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
           fetch-depth: 1
-
-      - name: Gate dispatch initiator
-        if: github.event_name == 'repository_dispatch'
-        env:
-          DISPATCH_INITIATOR: ${{ github.event.client_payload.initiator }}
-        run: |
-          # plugins-020: repository_dispatch type plugin-push can be fired by ANY
-          # principal holding write access, and the run it starts rewrites the
-          # catalog trust root. The payload used to be read by nothing at all, so
-          # the event carried no attributable caller: a write-scope actor could
-          # force an out-of-band re-mint and no log line said who asked (the
-          # fork-owner guard below bounds WHERE the updater may run, never WHO
-          # woke it). The dispatch leg now names its caller: the run refuses
-          # before a byte of the sweep happens unless client_payload.initiator is
-          # on the committed allowlist scripts/dispatch-initiators.json. An
-          # absent or empty initiator refuses too — fail closed, "run now" is no
-          # longer unattributable. push and cron legs are untouched: the step is
-          # conditioned on the dispatch event alone, and it sits BEFORE every
-          # network step so a refusal costs no fetches.
-          set -eu
-          allowlist=scripts/dispatch-initiators.json
-          if [ ! -f "$allowlist" ]; then
-            echo "::error::REFUSE: dispatch initiator gate is blind — $allowlist is missing from the checkout, refusing an out-of-band re-mint"
-            exit 1
-          fi
-          initiator="${DISPATCH_INITIATOR:-}"
-          # The payload value is attacker-chosen text: defuse it the way the
-          # updater defuses every untrusted string (logSafe in
-          # scripts/update-checksums.php) before it reaches the job log, so a
-          # crafted initiator cannot forge extra workflow commands or lines.
-          shown=$(printf '%s' "$initiator" | LC_ALL=C tr -cd '[:print:]' | sed 's/::/: :/g' | cut -c1-80)
-          if [ -z "$initiator" ]; then
-            echo "::error::REFUSE: repository_dispatch plugin-push carried no client_payload.initiator — a dispatch must name its caller (see $allowlist)"
-            exit 1
-          fi
-          if ! jq -e --arg n "$initiator" '(.initiators // []) | index($n) != null' "$allowlist" >/dev/null 2>&1; then
-            echo "::error::REFUSE: dispatch initiator '$shown' is not on $allowlist — out-of-band re-mint refused"
-            exit 1
-          fi
-          echo "dispatch initiator '$shown' is on the committed allowlist — proceeding"
 
       - name: Verify php available
         run: |
@@ -263,7 +233,7 @@ jobs:
           # Shallow-history guard (review devops #4[i], PG-117): the checkout is
           # fetch-depth: 1, and a shallow clone cannot find a merge base for the
           # rebase below when master advanced by two or more commits during the run
-          # (overlapping updater runs — e.g. cron plus a plugin-push dispatch). Deepen
+          # (overlapping updater runs — e.g. cron plus a master push). Deepen
           # the local history first so the retry loop has real ancestry to rebase onto;
           # a failed deepen is non-fatal — the loud retry loop remains the safety net.
           git fetch --deepen=50 || echo "WARN: history deepen failed; the rebase below may hit a shallow merge base"

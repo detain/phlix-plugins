@@ -2855,15 +2855,17 @@ class TestWorkflowContract:
 class TestDispatchInitiatorGuard:
     """(plugins-020 — phlix-plugins::S-plugins-014) repository_dispatch type
     plugin-push is fireable by EVERY principal holding write access, and the
-    run it starts rewrites the catalog trust root. The dispatch leg must
-    therefore name its caller: a guard step checks
-    github.event.client_payload.initiator against the committed allowlist
-    scripts/dispatch-initiators.json and refuses (::error:: + exit 1) before
-    any network step runs. The alternative acceptance path — dropping the
-    trigger so the 6-hourly cron stands alone — is pinned too: exactly one of
-    the two shapes may hold, and a live dispatch trigger WITHOUT the guard
-    reddens here. The cron and push triggers are pinned byte-unchanged
-    beside it."""
+    run it starts rewrites the catalog trust root. The acceptance offered two
+    arms: the dispatch leg names its caller (a guard step checks
+    github.event.client_payload.initiator against a committed allowlist and
+    refuses before any network step), or the trigger is dropped and the
+    6-hourly cron stands alone. The landed arm is the DROP: review r1 proved
+    none of the eight estate sender workflows posts client_payload.initiator,
+    so the allowlist arm refused every live dispatch and silently killed the
+    operator's re-pin channel. Exactly one of the two shapes may hold, and a
+    live dispatch trigger WITHOUT the guard reddens here; the dropped arm must
+    also leave no dead guard step and no orphan allowlist artifact behind. The
+    cron and push triggers are pinned byte-unchanged beside it."""
 
     GUARD_MARKER = (
         "      - name: Gate dispatch initiator\n"
@@ -2949,12 +2951,23 @@ class TestDispatchInitiatorGuard:
             assert i_guard < names.index(network), \
                 f"guard no longer precedes the network step {network!r}"
 
-    def test_dispatch_initiator_allowlist_shape(self, repo_root):
-        """The committed allowlist parses as {initiators: [...]}: a non-empty,
-        sorted, unique list of GitHub-login-shaped names, and it admits the
-        repo owner — the same `detain` the fork-owner guard pins, so the
-        operator's own manual dispatches keep working."""
-        data = json.loads((repo_root / self.ALLOWLIST_REL).read_text())
+    def test_dispatch_initiator_allowlist_shape(self, repo_root, update_wf):
+        """The allowlist artifact travels WITH the guard arm and nowhere else.
+        Live trigger: the committed allowlist parses as {initiators: [...]} —
+        a non-empty, sorted, unique list of GitHub-login-shaped names, and it
+        admits the repo owner — the same `detain` the fork-owner guard pins, so
+        the operator's own manual dispatches keep working. Dropped trigger: no
+        orphan artifact may survive — an allowlist that gates nothing is dead
+        vocabulary a future reader would trust (the r1 fork-pin law, extended
+        from the guard step to its data)."""
+        path = repo_root / self.ALLOWLIST_REL
+        if not self._has_dispatch_trigger(update_wf):
+            assert not path.exists(), (
+                "dispatch trigger was dropped but its allowlist artifact "
+                "survived — nothing reads scripts/dispatch-initiators.json "
+                "anymore (plugins-020 drop arm)")
+            return
+        data = json.loads(path.read_text())
         assert set(data) == {"initiators"}, f"allowlist keys drifted: {sorted(data)}"
         names = data["initiators"]
         assert isinstance(names, list) and names, ".initiators must be a non-empty list"
@@ -2971,12 +2984,17 @@ class TestDispatchInitiatorGuard:
         ("", True),
         ("detain; echo pwned", True),
     ])
-    def test_guard_verdicts_executably(self, repo_root, tmp_path, initiator, expect_refuse):
+    def test_guard_verdicts_executably(self, repo_root, tmp_path, update_wf,
+                                       initiator, expect_refuse):
         """Teeth: run the REAL guard body under bash with the committed
         allowlist staged. The listed login passes quietly; an unlisted login,
         an absent (empty) initiator and a workflow-command-forging string all
         refuse with rc 1 and a ::error:: annotation carrying the REFUSE token
-        — the fail-closed law is runtime behavior, not a string literal."""
+        — the fail-closed law is runtime behavior, not a string literal.
+        Skipped on the drop arm: there is no guard body to execute (the fork
+        pin above owns that shape)."""
+        if not self._has_dispatch_trigger(update_wf):
+            pytest.skip("dispatch trigger dropped — no guard body to execute")
         bash, jq = shutil.which("bash"), shutil.which("jq")
         if bash is None or jq is None:  # pragma: no cover - ubuntu runners ship both
             pytest.skip("bash/jq unavailable in this venue")
@@ -2988,11 +3006,13 @@ class TestDispatchInitiatorGuard:
             assert r.returncode == 0, f"guard refused its own allowlist: {r.stdout!r}"
             assert "is on the committed allowlist" in r.stdout, r.stdout
 
-    def test_guard_is_blind_without_the_allowlist(self, repo_root, tmp_path):
+    def test_guard_is_blind_without_the_allowlist(self, repo_root, tmp_path, update_wf):
         """Fail-closed on the gate's own tooling: with scripts/dispatch-
         initiators.json absent from the workspace, the guard must refuse rather
         than wave the dispatch through — a missing allowlist is never read as
-        'anyone may dispatch'."""
+        'anyone may dispatch'. Skipped on the drop arm (no guard body)."""
+        if not self._has_dispatch_trigger(update_wf):
+            pytest.skip("dispatch trigger dropped — no guard body to execute")
         bash, jq = shutil.which("bash"), shutil.which("jq")
         if bash is None or jq is None:  # pragma: no cover - ubuntu runners ship both
             pytest.skip("bash/jq unavailable in this venue")

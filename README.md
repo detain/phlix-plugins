@@ -270,11 +270,12 @@ different actor:
   non-ancestor pin move, a past-cap jump, or a pin whose age cannot be bounded
   (a backwards move, or a pinned version outside the semver grammar) resets it
   to `false` (re-attestation, see the workflow header). New auto-discovered entries start `verified: false`.
-- **Triggers:** a 6-hourly cron, a push to `master` (the only branch), and manual
-  `repository_dispatch` of type `plugin-push` — which must name its caller. The
-  run refuses before any fetch unless `client_payload.initiator` is listed in
-  `scripts/dispatch-initiators.json`, so a dispatch is no longer an anonymous
-  "run now" fired by whoever happens to hold write access.
+- **Triggers:** a 6-hourly cron and a push to `master` (the only branch). The
+  former `repository_dispatch` type `plugin-push` trigger is **retired**
+  (plugins-020): it was fireable by every write-scope principal and no sender
+  in the estate named its caller, so the run now starts only on the schedule or
+  on a catalog push. A stray `POST /dispatches` still returns 204 and does
+  nothing.
 - **Shape:** one PHP-first job (`shell_exec` of `gh`/`curl`/`sha256sum` — no
   Python there by owner law), self-gated before push via
   `scripts/catalog-gate.jq` because its own `GITHUB_TOKEN` pushes do not re-run
@@ -292,7 +293,9 @@ authored:
 - A `dev` entry re-pins to HEAD every run; hand edits there don't survive
   either (that is the channel's purpose).
 - To move an official pin: cut the tag in the plugin repo (release), or push the
-  default branch and dispatch `plugin-push` (dev). Do not edit `plugins.json` by
+  default branch (dev) and let the next 6-hourly updater run re-pin it — the
+  out-of-band `plugin-push` dispatch is retired (plugins-020), so a push waits
+  on the cron, at most six hours. Do not edit `plugins.json` by
   hand for discovered plugins.
 
 Entries the updater does **not** discover — your own fork's catalog, or a plugin
