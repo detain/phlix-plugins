@@ -1383,6 +1383,20 @@ class TestWorkflowContract:
         — reviewers must see the URL-shape change deliberately."""
         assert ('''"https://github.com/detain/' . $name . '/archive/' . $sha . '.tar.gz"''') in updater_php
 
+    def test_catalog_fetch_is_pinned_to_the_trigger_sha(self, update_wf):
+        """(plugins-012 / S-plugins-008) The 'Get plugins.json' step must read
+        the catalog at the commit that TRIGGERED the run, never at floating
+        default-branch HEAD: a master push landing between the checkout and
+        this call would otherwise make the pristine /tmp baseline a different
+        plugins.json than the checked-out tree the Push step rebases onto.
+        Byte-pin the ?ref=${GITHUB_SHA} form and refuse the old un-pinned
+        call — sim paths (PHLIX_SKIP_FETCH / PHLIX_STATE_DIR) never traverse
+        this step and are unaffected."""
+        assert '''gh api "repos/detain/phlix-plugins/contents/plugins.json?ref=${GITHUB_SHA}" --jq '.content' ''' in update_wf, \
+            "catalog fetch lost its ?ref=${GITHUB_SHA} pin (plugins-012)"
+        assert "gh api repos/detain/phlix-plugins/contents/plugins.json --jq" not in update_wf, \
+            "un-pinned catalog fetch form is back (plugins-012)"
+
     def test_schema_artifact_digest_describes_the_archive_form(self, schema_json):
         desc = schema_json["$defs"]["plugin"]["properties"]["artifactSha256"]["description"]
         assert "archive/<ref>.tar.gz" in desc

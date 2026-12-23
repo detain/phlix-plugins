@@ -89,8 +89,20 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          # Verify the file is valid JSON before proceeding
-          gh api repos/detain/phlix-plugins/contents/plugins.json --jq '.content' \
+          # plugins-012 / S-plugins-008: pin the pristine catalog read to the
+          # trigger SHA. Un-pinned, the contents API serves the DEFAULT-BRANCH
+          # HEAD at the moment of this call — when master advances between the
+          # checkout above and here (a concurrent push; the concurrency queue
+          # happily starts the next run while one is mid-flight), the updater
+          # merges into a plugins.json that is NOT the one its own checkout
+          # holds, and the pristine /tmp baseline silently drifts from the tree
+          # the Push step later rebases onto. ?ref=${GITHUB_SHA} makes the
+          # fetched bytes exactly the bytes of the commit that triggered this
+          # run (same ?ref=${sha} idiom the admission step already uses). The
+          # sim paths are unaffected: PHLIX_SKIP_FETCH/PHLIX_STATE_DIR fixture
+          # runs never traverse this step. Byte-pinned by
+          # tests/test_catalog.py TestWorkflowContract.
+          gh api "repos/detain/phlix-plugins/contents/plugins.json?ref=${GITHUB_SHA}" --jq '.content' \
             | base64 -d > /tmp/plugins.json
           php -r 'json_decode(file_get_contents("/tmp/plugins.json"), true, 512, JSON_THROW_ON_ERROR); echo "plugins.json is valid JSON" . PHP_EOL;' \
             || { echo "REFUSE: plugins.json is not valid JSON"; cat /tmp/plugins.json; exit 1; }
