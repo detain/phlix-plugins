@@ -32,10 +32,13 @@ name: Validate catalog
 #      events too (review phlix-plugins-023).
 #   6. (push/same-repo PRs only — it executes repo PHP; unlike the pytest leg
 #      below, it does not ride the nightly schedule) updater sim-output
-#      contract: run the --sim merge over the four
-#      scenario fixtures twice, require byte-identical outputs, and pass each
-#      output through both catalog validators (jq gate + jsonschema). See the
-#      updater-sim job at the foot of this file (S-registry-09).
+#      contract: run the --sim merge over EVERY committed scenario fixture in
+#      tests/fixtures/updater/ twice, require byte-identical outputs, and pass
+#      each output through both catalog validators (jq gate + jsonschema). The
+#      loop's list is the whole directory, never a hand-picked subset:
+#      TestUpdaterSimFixtures reddens when a fixture is committed and not run
+#      (S-plugins-016). See the updater-sim job at the foot of this file
+#      (S-registry-09).
 #
 # Trust-model containment (review phlix-plugins__seceng M-06):
 #   - Push triggers are scoped to master: a branch push elsewhere (or in a fork's
@@ -498,12 +501,18 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 10  # (M-PHLIX-PLUGINS-09)
     # S-registry-09 (phlix-plugins-010/-014): validate the updater's OUTPUT, not
-    # just the committed catalog. Run the --sim merge over the four scenario
-    # fixtures {new-name first appearance, roll-forward, stale removal, dev
-    # churn} TWICE and require byte-identical outputs (a clock, pid or leaked
+    # just the committed catalog. Run the --sim merge over EVERY committed
+    # scenario fixture in tests/fixtures/updater/ (S-plugins-016 extended the
+    # loop from the original four {new-name first appearance, roll-forward,
+    # stale removal, dev churn} to the full directory: author_carry, carry_cap,
+    # carry_dev_launder, carry_verified, dev_reset, lifecycle_carry,
+    # reattested_verified, release_lineage_ok, same_version_trust_reset join
+    # it) TWICE and require byte-identical outputs (a clock, pid or leaked
     # state across identical runs reddens here), then pass each output through
     # BOTH catalog validators: the repo-authored jq gate AND the human-lane
-    # jsonschema check against plugins.schema.json. This job EXECUTES repo PHP
+    # jsonschema check against plugins.schema.json. The list is explicit so
+    # the inventory is diff-visible, and a zero-drop guard below reddens if a
+    # fixture is committed without joining the loop. This job EXECUTES repo PHP
     # (update-checksums.php) over repo fixtures, so it rides the pytest leg's
     # containment: pushes and SAME-REPO PRs only. tests/test_catalog.py mirrors
     # every law so the contract is visible locally too.
@@ -520,7 +529,10 @@ jobs:
           set -euo pipefail
           command -v php >/dev/null 2>&1 || { echo '::error::php missing from runner image'; exit 1; }
           ran=0
-          for fixture in new_name roll_forward stale_remove dev_churn; do
+          for fixture in author_carry carry_cap carry_dev_launder carry_verified \
+                         dev_churn dev_reset lifecycle_carry new_name \
+                         reattested_verified release_lineage_ok roll_forward \
+                         same_version_trust_reset stale_remove; do
             src="tests/fixtures/updater/${fixture}.json"
             test -f "${src}" || { echo "::error::missing sim fixture ${src}"; exit 1; }
             php scripts/update-checksums.php --sim --fixtures "${src}" \
@@ -536,5 +548,10 @@ jobs:
               || { echo "::error::${fixture}: sim output fails plugins.schema.json (jsonschema)"; exit 1; }
             ran=$((ran + 1))
           done
-          [ "${ran}" -eq 4 ] || { echo "::error::sim contract ran ${ran} of 4 fixtures — refusing a vacuous pass"; exit 1; }
-          echo "Updater sim output contract green: 4 fixtures x (double-run bytes, jq gate, jsonschema)."
+          [ "${ran}" -eq 13 ] || { echo "::error::sim contract ran ${ran} of 13 listed fixtures — refusing a vacuous pass"; exit 1; }
+          # Zero-drop inventory (S-plugins-016): every committed fixture in the
+          # directory must have been run — a fixture added without joining the
+          # loop above reddens HERE, not just in the local mirror test.
+          on_disk="$(find tests/fixtures/updater -name '*.json' | wc -l)"
+          [ "${ran}" -eq "${on_disk}" ] || { echo "::error::sim contract ran ${ran} fixtures but tests/fixtures/updater/ holds ${on_disk} — a committed fixture is missing from the loop"; exit 1; }
+          echo "Updater sim output contract green: ${ran} fixtures x (double-run bytes, jq gate, jsonschema)."

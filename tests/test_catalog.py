@@ -4704,19 +4704,57 @@ class TestUpdaterSimFixtures:
         assert r.returncode == 2, r.stdout + r.stderr
         assert "FATAL(sim)" in r.stderr
 
-    # --- S-registry-09 (phlix-plugins-010/-014): OUTPUT validation ----------
-    # The four scenario fixtures in tests/fixtures/updater/ {new-name first
-    # appearance, roll-forward, stale removal, dev churn} carry the sim-output
-    # contract: idempotent double-run byte identity, both catalog validators on
-    # every output, and canonical entry key order. The updater-sim job in
-    # .github/workflows/validate-catalog.yml runs exactly these laws in CI;
-    # the tests here keep the contract visible locally.
-    SIM_CONTRACT_FIXTURES = ("new_name", "roll_forward", "stale_remove", "dev_churn")
+    # --- S-registry-09 (phlix-plugins-010/-014), extended by S-plugins-016 ---
+    # OUTPUT validation: EVERY committed fixture in tests/fixtures/updater/
+    # carries the sim-output contract — idempotent double-run byte identity,
+    # both catalog validators on every output, and canonical entry key order.
+    # The updater-sim job in .github/workflows/validate-catalog.yml runs
+    # exactly these laws over the same list in CI; the zero-drop inventory
+    # test below reddens if the loop list ever diverges from the directory or
+    # from this constant, so the contract stays visible locally and in CI.
+    SIM_CONTRACT_FIXTURES = (
+        "author_carry", "carry_cap", "carry_dev_launder", "carry_verified",
+        "dev_churn", "dev_reset", "lifecycle_carry", "new_name",
+        "reattested_verified", "release_lineage_ok", "roll_forward",
+        "same_version_trust_reset", "stale_remove",
+    )
     SIM_CANONICAL_KEY_ORDER = (
         "name", "title", "type", "repo", "ref", "artifactSha256", "version",
         "minServerVersion", "verified", "deprecated", "yanked", "deprecationMessage",
         "author", "tags", "summary", "description",
     )
+
+    def test_updater_sim_loop_is_zero_drop(self, repo_root):
+        """(S-plugins-016) Zero-drop inventory: the CI updater-sim loop must
+        run EVERY committed fixture in tests/fixtures/updater/. Enumerate the
+        directory and assert the workflow's `for fixture in ...` list equals
+        it exactly — a fixture committed without joining the loop reddens here
+        (and the loop's own on-disk guard reddens in CI). The loop's explicit
+        `-eq N` vacuous-pass count must also track the directory, so the
+        hand-maintained list can never silently drift from the fleet it
+        guards. SIM_CONTRACT_FIXTURES is the local mirror of the same list."""
+        wf = (repo_root / ".github" / "workflows" / "validate-catalog.yml").read_text()
+        m = re.search(r"for fixture in ([^;]*); do", wf)
+        assert m, "the updater-sim fixture loop vanished from validate-catalog.yml"
+        loop = tuple(m.group(1).replace("\\", " ").split())
+        on_disk = tuple(sorted(
+            p.stem for p in (repo_root / "tests" / "fixtures" / "updater").glob("*.json")
+        ))
+        assert loop == on_disk, (
+            "updater-sim loop diverged from tests/fixtures/updater/: "
+            f"loop-only={sorted(set(loop) - set(on_disk))} "
+            f"dir-only={sorted(set(on_disk) - set(loop))}"
+        )
+        n = re.search(r'\[ "\$\{ran\}" -eq (\d+) \]', wf)
+        assert n, "the updater-sim vacuous-pass count guard vanished"
+        assert int(n.group(1)) == len(on_disk), (
+            f"sim contract count guard says {n.group(1)} but the fixture "
+            f"directory holds {len(on_disk)} — reconcile the -eq arm"
+        )
+        assert tuple(sorted(self.SIM_CONTRACT_FIXTURES)) == on_disk, (
+            "SIM_CONTRACT_FIXTURES (the local mirror) diverged from the "
+            "committed fixture directory"
+        )
 
     @staticmethod
     def _run_sim_bytes(repo_root, fixture, out_path):
