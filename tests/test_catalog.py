@@ -1584,6 +1584,12 @@ class TestWorkflowContract:
             "      - name: Validate plugins.json against plugins.schema.json\n"
             "        run: |\n"
         )
+        # (r4 minor, fixed r5) Presence and uniqueness are separate claims:
+        # one `== 1` assert made the step-removal plant fail with the
+        # inverted "duplicate-named" diagnosis. Split them so a deleted
+        # step reads "missing" and only a true duplicate reads "duplicate".
+        assert validate_wf.count(marker) >= 1, \
+            "ajv step missing from the workflow"
         assert validate_wf.count(marker) == 1, \
             "duplicate-named ajv step: the positional pin could be decoyed"
         schema_slice = validate_wf[validate_wf.index("\n  schema:\n"):
