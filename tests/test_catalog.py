@@ -1593,7 +1593,11 @@ class TestWorkflowContract:
         # between `schema:` and `pytest:` widens the slice, so the step could
         # ride in that interposed job and still read as "in the schema job".
         # `schema:` must be the only two-space job key the slice holds.
-        interposed = re.findall(r"^  (\w[\w-]*):$", schema_slice, re.M)
+        # (r3 hardening) A YAML-legal job key may be quoted or carry a trailing
+        # comment — spellings the r2 pattern missed — so match those too: the
+        # interposed job reddens whichever way its key is written.
+        interposed = re.findall(r"""^  ["']?(\w[\w-]*)["']?\s*:(?:\s|#|$)""",
+                                schema_slice, re.M)
         assert interposed == ["schema"], \
             f"job interposed between schema and pytest: {interposed}"
         i = schema_slice.index(marker) + len(marker)
