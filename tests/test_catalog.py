@@ -60,7 +60,6 @@ in the README and enforced by CI:
 import base64
 import copy
 import json
-import os
 import re
 import shutil
 import subprocess
@@ -1576,7 +1575,7 @@ class TestWorkflowContract:
             pytest.skip("jq binary unavailable in this venue")
         r = subprocess.run(
             [jq, "-e", "-r", "-f", str(script), str(repo_root / "plugins.json")],
-            capture_output=True, text=True,
+            capture_output=True, text=True, timeout=60,
         )
         assert r.returncode == 0, f"catalog gate reddens the live catalog: {r.stderr}"
 
@@ -1992,7 +1991,7 @@ class TestWorkflowContract:
             pytest.skip("php binary unavailable in this venue")
         r = subprocess.run(
             [php, str(repo_root / "scripts" / "update-checksums.php"), "--print-semver-re"],
-            capture_output=True, text=True, cwd=str(repo_root),
+            capture_output=True, text=True, cwd=str(repo_root), timeout=60,
         )
         assert r.returncode == 0, r.stderr
         assert r.stdout.strip() == "~" + strict + "~", "updater SEMVER_RE drifted from the schema"
@@ -2685,7 +2684,8 @@ class TestWorkflowContract:
         staging.mkdir(parents=True)
         (staging / "plugin.json").write_text(json.dumps({"name": "phlix-plugin-x"}))
         archive = tmp_path / "payload.tar.gz"
-        subprocess.run(["tar", "-czf", str(archive), "-C", str(tmp_path / "staging"), "phlix-plugin-x"], check=True)
+        subprocess.run(["tar", "-czf", str(archive), "-C", str(tmp_path / "staging"), "phlix-plugin-x"],
+                       check=True, timeout=60)
         work = tmp_path / "work"
         work.mkdir()
         (work / "plugins.json").write_text(json.dumps({"schemaVersion": 2, "plugins": [
@@ -2860,21 +2860,28 @@ class TestWorkflowContract:
         git_dir = str(git).rsplit("/", 1)[0]
         origin = tmp_path / "origin.git"
         work = tmp_path / "work"
-        subprocess.run([git, "init", "--bare", str(origin)], check=True, capture_output=True)
-        subprocess.run([git, "-c", "init.defaultBranch=master", "init", str(work)],
-                       check=True, capture_output=True)
 
-        # GitHub runners carry no usable git identity, and these setup commits
-        # inherit the ambient env — pin the fixture identity explicitly (same
-        # values the step-script env below already carries) or the seed commit
-        # dies 128 "empty ident name" on a runner. Reviewers: this widens no
-        # assertion; it makes the fixture hermetic like the step it tests.
+        # GitHub runners carry no usable git identity — pin the fixture identity
+        # explicitly (same values the step-script env below already carries) or
+        # the seed commit dies 128 "empty ident name" on a runner. Reviewers:
+        # this widens no assertion; it makes the fixture hermetic like the step
+        # it tests.
         identity = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com",
                     "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.com"}
+        # plugins-030: the setup git calls run under the SAME hermetic env as
+        # the step they seed (HOME=tmp, PATH=git+core utils, global gitconfig
+        # off) — a developer's ambient commit.gpgsign / core.hooksPath must
+        # neither fail setup here nor mint commits the step's stubs don't model.
+        setup_env = {"PATH": f"{git_dir}:/usr/bin:/bin", "HOME": str(tmp_path),
+                     "GIT_CONFIG_GLOBAL": "/dev/null", **identity}
+        subprocess.run([git, "init", "--bare", str(origin)], check=True,
+                       capture_output=True, env=setup_env)
+        subprocess.run([git, "-c", "init.defaultBranch=master", "init", str(work)],
+                       check=True, capture_output=True, env=setup_env)
 
         def git_work(*args):
             subprocess.run([git, "-C", str(work), *args], check=True,
-                           capture_output=True, env={**os.environ, **identity})
+                           capture_output=True, env=setup_env)
 
         (work / "plugins.json").write_text("{}")
         git_work("add", "plugins.json")
@@ -3434,7 +3441,7 @@ class TestAdmissionAllowlist:
             ' i=$((i+1)); done; printf \'{}\\n\' ;;\n'
             '  "api -X POST"*) printf \'{}\\n\' ;;\n'
             '  "api "*git/refs/heads*) exit 1 ;;\n'
-            '  "api "*admission-allowlist.json*) c=$(printf \'%s\' "$GH_ALLOWDOC" | base64 -w0);'
+            '  "api "*admission-allowlist.json*) c=$(printf \'%s\' "$GH_ALLOWDOC" | base64 | tr -d \'\\n\');'
             ' printf \'{"sha":"BLOB1","content":"%s"}\\n\' "$c" ;;\n'
             '  "pr create"*) printf \'https://github.invalid/detain/phlix-plugins/pull/1\\n\' ;;\n'
             '  *) printf \'{}\\n\' ;;\n'

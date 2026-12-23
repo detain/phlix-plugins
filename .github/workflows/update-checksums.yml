@@ -178,7 +178,7 @@ jobs:
               echo "::warning::could not build the queued allowlist for $name — proposal skipped"
               continue
             fi
-            b64=$(printf '%s\n' "$new_allow" | base64 -w0)
+            b64=$(printf '%s\n' "$new_allow" | base64 | tr -d '\n')
             if gh api "repos/detain/phlix-plugins/git/refs/heads/${head_branch}" >/dev/null 2>&1; then
               # Branch survives from an earlier (maybe closed) proposal — edit on top
               # of the branch's own file state.
