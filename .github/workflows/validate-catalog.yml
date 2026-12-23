@@ -259,6 +259,11 @@ jobs:
           # (review phlix-plugins-026) bare pytest, no coverage: the flags collected
           # nothing (repo Python lives under tests/ and scripts/) and emitted a
           # vanity 0% term report, so they were removed rather than pointed.
+          # (S-plugins-025) the coverage pins (pytest-cov, coverage) left
+          # requirements-test.txt with this decision, so the closure installs only
+          # what these legs actually run: pytest, ruff (the lint step above),
+          # jsonschema. README 'Validating locally' and .claude/rules/catalog-tests.md
+          # describe this same shape — bare pytest + ruff, no coverage.
           python -m pytest tests/ -v --tb=short
 
   pin-drift:

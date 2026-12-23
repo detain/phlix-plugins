@@ -385,9 +385,13 @@ covered by the pytest suite in [`tests/test_catalog.py`](tests/test_catalog.py)
 (fixtures in [`tests/conftest.py`](tests/conftest.py), config in [`pytest.ini`](pytest.ini)):
 
 ```bash
-# --require-hashes installs exactly the hash-locked closure CI installs:
+# --require-hashes installs exactly the hash-locked closure CI installs
+# (pytest + ruff + jsonschema — no coverage tooling: CI runs bare pytest,
+# review phlix-plugins-026 / S-plugins-025):
 python3 -m pip install --require-hashes -r requirements-test.txt
-python3 -m pytest tests/ -v --tb=short --cov=. --cov-report=term-missing
+python3 -m pytest tests/ -v --tb=short
+# The CI pytest job also lints the repo Python it executes; run the same leg:
+python3 -m ruff check tests/
 ```
 
 ## Exercising the updater locally (simulation)

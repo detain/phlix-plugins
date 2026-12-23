@@ -6,11 +6,17 @@ globs: tests/**/*.py, pytest.ini, requirements-test.txt
 
 # Catalog tests (`tests/`)
 
-- Run locally with `python3 -m pytest tests/ -v --tb=short`; install deps from
-  `requirements-test.txt` (`pytest`, `pytest-cov`, `jsonschema`). Config lives in
+- Run locally with `python3 -m pytest tests/ -v --tb=short` plus
+  `python3 -m ruff check tests/`; install deps from
+  `requirements-test.txt` (`pytest`, `ruff`, `jsonschema`). Config lives in
   `pytest.ini` (`testpaths = tests`, `test_*.py`, `Test*` classes, `test_*` functions).
 - CI runs the same suite in the `pytest` job of
-  `.github/workflows/validate-catalog.yml` with `--cov=. --cov-report=term-missing`.
+  `.github/workflows/validate-catalog.yml` bare — `python -m pytest tests/ -v
+  --tb=short`, no coverage flags: the old `--cov` leg collected nothing and was
+  removed rather than pointed (review phlix-plugins-026), and the coverage pins
+  (pytest-cov, coverage) left `requirements-test.txt` with it (S-plugins-025).
+  The job also lints with `python -m ruff check tests/` (ruff is pinned in the
+  same closure), so run both legs locally before pushing.
 - Load catalog data through the fixtures in `tests/conftest.py` — `repo_root`,
   `plugins_json`, `schema_json`, `catalog`, `plugins` — never re-open
   `plugins.json` / `plugins.schema.json` inline.
