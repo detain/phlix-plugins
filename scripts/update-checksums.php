@@ -66,7 +66,14 @@ declare(strict_types=1);
 // touched.
 
 const PLUGIN_NAME_RE = '/^phlix-plugin-[a-z0-9][a-z0-9-]*$/';
-const SAFE_BRANCH_RE = '/^[A-Za-z0-9][A-Za-z0-9._\/-]*$/';
+// plugins-028: $branch is interpolated into a gh api URL PATH
+// ('repos/detain/<repo>/commits/<branch>'), so besides shell metacharacters
+// the guard must refuse path traversal: no '..' anywhere (mirroring git's own
+// check-ref-format ban on consecutive dots, which subsumes '..' segments and
+// nested dot-dot forms), no '//' empty segment, no leading '/' (already
+// impossible under the leading class). Without this, a hostile default branch
+// like 'evil/../secret' walks the API path out of the repo scope.
+const SAFE_BRANCH_RE = '/^(?!.*\.\.)(?!.*\/\/)[A-Za-z0-9][A-Za-z0-9._\/-]*$/';
 const SAFE_TAG_RE = '/^[A-Za-z0-9._\/-]+$/';
 const SHA40_RE = '/^[0-9a-f]{40}$/';
 const SHA64_RE = '/^[0-9a-f]{64}$/';
@@ -1247,7 +1254,9 @@ foreach ($admitted as $name) {
     }
     $branch = $meta['default_branch'] === '' ? 'master' : $meta['default_branch'];
     // Branch names legally allow ; $ ` & | quotes and parens — a hostile default
-    // branch must never reach a shell string. Gate before use.
+    // branch must never reach a shell string, and never a gh api URL path
+    // either: SAFE_BRANCH_RE also refuses '..' segments, '//' and leading '/'
+    // (plugins-028). Gate before use.
     if (!preg_match(SAFE_BRANCH_RE, $branch)) {
         echo 'SKIP ' . $name . ": unsafe branch name '" . logSafe($branch) . "'\n";
         $noteSkip($name, 'all');

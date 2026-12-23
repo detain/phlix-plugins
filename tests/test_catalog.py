@@ -1393,7 +1393,7 @@ class TestWorkflowContract:
         charset here is a shell-injection surface, never an editorial tweak)."""
         for const_line in (
             r"const PLUGIN_NAME_RE = '/^phlix-plugin-[a-z0-9][a-z0-9-]*$/';",
-            r"const SAFE_BRANCH_RE = '/^[A-Za-z0-9][A-Za-z0-9._\/-]*$/';",
+            r"const SAFE_BRANCH_RE = '/^(?!.*\.\.)(?!.*\/\/)[A-Za-z0-9][A-Za-z0-9._\/-]*$/';",
             r"const SAFE_TAG_RE = '/^[A-Za-z0-9._\/-]+$/';",
             r"const SHA40_RE = '/^[0-9a-f]{40}$/';",
             r"const SHA64_RE = '/^[0-9a-f]{64}$/';",
@@ -1403,11 +1403,34 @@ class TestWorkflowContract:
     def test_branch_name_rejects_shell_metacharacters(self):
         """Behavioural mirror of SAFE_BRANCH_RE: names that could break out of a
         shell string are refused."""
-        branch_re = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]*$")
-        for ok in ("master", "main", "feature/x-1.2_3"):
+        branch_re = re.compile(r"^(?!.*\.\.)(?!.*//)[A-Za-z0-9][A-Za-z0-9._/-]*$")
+        for ok in ("master", "main", "feature/x-1.2_3", "releases/1.2"):
             assert branch_re.match(ok), ok
         for bad in ("main;id", "feat`whoami`", "a$b", "a|b", "a'b", "a(b)", "a&&b", " lead"):
             assert not branch_re.match(bad), bad
+
+    def test_branch_name_rejects_path_traversal(self):
+        """(plugins-028) $branch is interpolated into a gh api URL PATH, so the
+        guard must refuse traversal forms as well as shell metacharacters:
+        '..' segments (and any consecutive-dot form, mirroring git's own
+        check-ref-format ban), empty '//' segments, and a leading '/'.
+        Real names — including dotted release branches — still pass."""
+        branch_re = re.compile(r"^(?!.*\.\.)(?!.*//)[A-Za-z0-9][A-Za-z0-9._/-]*$")
+        for ok in ("master", "main", "releases/1.2", "feature/x-1.2_3", "v1.0"):
+            assert branch_re.match(ok), ok
+        for evil in (
+            "evil/../secret",
+            "../escape",
+            "..",
+            "a/../../b",
+            "a/..b/..c",
+            "no..consecutive..dots",
+            "a//b",
+            "//root",
+            "/escape",
+            "/leading",
+        ):
+            assert not branch_re.match(evil), evil
 
     def test_pin_drift_checker_blocks_pushes(self, validate_wf):
         """The re-hashing cross-check must never be blanket non-blocking again
