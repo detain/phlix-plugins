@@ -1856,6 +1856,92 @@ class TestWorkflowContract:
         r = TestCatalogGateNegative._run_gate(repo_root, path)
         assert r.returncode == 0, r.stderr
 
+    # (plugins-032 / S-plugins-021) The 12-row precedence table: every row
+    # pins the value cmpSemverPrecedence returned for parseable inputs BEFORE
+    # the null change, so behavior there cannot drift.
+    _CMP_SEMVER_LEGACY_TABLE = [
+        ("1.0.0", "1.0.0", 0),                    # equal cores
+        ("1.0.1", "1.0.0", 1),                    # patch ahead
+        ("1.0.0", "1.0.1", -1),                   # patch behind
+        ("1.1.0", "1.0.9", 1),                    # minor outranks patch
+        ("2.0.0", "1.9.9", 1),                    # major outranks minor
+        ("1.0.0", "1.0.0-alpha", 1),              # release > any prerelease
+        ("1.0.0-alpha", "1.0.0", -1),             # prerelease < release
+        ("1.0.0-alpha.1", "1.0.0-alpha", 1),      # more identifiers = higher
+        ("1.0.0-alpha.beta", "1.0.0-beta", -1),   # ASCII lexical order
+        ("1.0.0-beta.11", "1.0.0-beta.2", 1),     # numeric ids compare numerically
+        ("1.0.0+build.2", "1.0.0+build.1", 0),    # build metadata is ignored
+        ("1.0.0-1", "1.0.0-alpha", -1),           # numeric < alphanumeric ids
+    ]
+    # The fail-open arm: these pairs used to answer 0 ("equal"), which a
+    # caller could silently read as a same-version no-op. They must answer
+    # null — precedence UNKNOWN.
+    _CMP_SEMVER_NULL_ROWS = [
+        ("garbage", "1.0.0"),   # not semver at all
+        ("1.0.0", "garbage"),   # ...on either side
+        ("dev", "1.0.0"),       # the dev literal is not semver
+        ("1.0", "2.0.0"),       # incomplete core
+        ("v1.0.0", "1.0.0"),    # a leading v is cleanTagName's job, not this one's
+        ("1.0.0-01", "1.0.0"),  # strict grammar refuses a leading-zero prerelease
+        ("", "1.0.0"),          # empty string
+    ]
+
+    def test_cmp_semver_precedence_null_signals_unknown(self, repo_root, updater_php, tmp_path):
+        """(plugins-032 / S-plugins-021) cmpSemverPrecedence returns null when
+        either side fails the SEMVER_RE parse — unknown is a DISTINCT answer
+        from 0 ("equal"), so the next caller can never silently get equality
+        semantics for garbage. Static half: nullable signature in the
+        strict_types file, null parse-failure arm, and the sole caller (the
+        parseTagsSorted usort) handles null explicitly. Executed half: the
+        three pure semver functions are extracted from the shipped script and
+        driven DIRECT with the runtime-resolved grammar (the same
+        --print-semver-re authority the parity tests pin); the 12-row table
+        re-pins every legacy value for parseable inputs and the garbage rows
+        pin null."""
+        php = shutil.which("php")
+        if php is None:  # pragma: no cover
+            pytest.skip("php binary unavailable in this venue")
+        assert "function cmpSemverPrecedence(string $a, string $b): ?int" in updater_php, \
+            "comparator lost its nullable return (plugins-032)"
+        assert "if ($pa === null || $pb === null) return null;" in updater_php, \
+            "parse-failure arm must return null, never 0 (plugins-032)"
+        i = updater_php.index("function parseTagsSorted(")
+        j = updater_php.index("return $tags;", i)
+        caller = "\n".join(ln for ln in updater_php[i:j].splitlines() if not self._is_comment(ln))
+        assert "$d !== null" in caller, \
+            "the sole roll-forward caller must handle null explicitly (plugins-032)"
+        r = subprocess.run(
+            [php, str(repo_root / "scripts" / "update-checksums.php"), "--print-semver-re"],
+            capture_output=True, text=True, cwd=str(repo_root),
+        )
+        assert r.returncode == 0, r.stderr
+        src = self._extract_updater_php()
+        i = src.index("function semverParts(")
+        j = src.index("// Tags TSV output", i)
+        funcs = src[i:j]
+        rows = [[a, b] for a, b, _ in self._CMP_SEMVER_LEGACY_TABLE] \
+            + [[a, b] for a, b in self._CMP_SEMVER_NULL_ROWS]
+        rows_path = tmp_path / "rows.json"
+        rows_path.write_text(json.dumps(rows))
+        harness = tmp_path / "cmpsemver.php"
+        harness.write_text(
+            "<?php\n"
+            "declare(strict_types=1);\n"
+            "define('SEMVER_RE', " + json.dumps(r.stdout.strip()) + ");\n"
+            + funcs + "\n"
+            "$rows = json_decode(file_get_contents($argv[1]), true);\n"
+            "$out = [];\n"
+            "foreach ($rows as $pair) { $out[] = cmpSemverPrecedence($pair[0], $pair[1]); }\n"
+            "echo json_encode($out), \"\\n\";\n"
+        )
+        run = subprocess.run([php, str(harness), str(rows_path)], capture_output=True, text=True, timeout=60)
+        assert run.returncode == 0, run.stderr
+        got = json.loads(run.stdout.strip())
+        expected = [e for _, _, e in self._CMP_SEMVER_LEGACY_TABLE] \
+            + [None] * len(self._CMP_SEMVER_NULL_ROWS)
+        assert got == expected, (
+            "cmpSemverPrecedence drifted: got " + json.dumps(got) + ", want " + json.dumps(expected))
+
     def test_schema_requires_min_server_version_everywhere(self, repo_root, plugin_required_names, gate):
         """(M-PHLIX-PLUGINS-13) required list + gate mirror + README admission agree."""
         assert "minServerVersion" in plugin_required_names

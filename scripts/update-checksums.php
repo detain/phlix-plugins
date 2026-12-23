@@ -399,11 +399,18 @@ function cmpPrereleaseIdentifiers(?array $a, ?array $b): int
     return 0;
 }
 
-function cmpSemverPrecedence(string $a, string $b): int
+// cmpSemverPrecedence: ?int, and null means precedence UNKNOWN (a side
+// failed the SEMVER_RE parse) — plugins-032 (S-plugins-021). The old arm
+// returned 0 ("equal") for garbage, which a future caller would silently
+// read as a same-version no-op: no downgrade refused, no genuine bump
+// noticed. Unknown is a distinct answer and callers must handle it
+// explicitly; the fail-loud/default-deny posture of this file has no room
+// for equality-by-failure.
+function cmpSemverPrecedence(string $a, string $b): ?int
 {
     $pa = semverParts($a);
     $pb = semverParts($b);
-    if ($pa === null || $pb === null) return 0;
+    if ($pa === null || $pb === null) return null;
     for ($i = 0; $i < 3; $i++) {
         $d = $pa[$i] <=> $pb[$i];
         if ($d !== 0) return $d;
@@ -430,8 +437,13 @@ function parseTagsSorted(string $tsvOutput): array
         $tags[] = ['name' => $tname, 'sha' => $tsha, 'version' => $tversion];
     }
     usort($tags, static function (array $a, array $b): int {
+        // plugins-032: the comparator answers null for incomparable versions.
+        // Every row in $tags passed the semverParts pre-gate above, so null
+        // cannot arise here; the explicit arm falls back to the tag-name
+        // tie-break, keeping the sort deterministic whatever the comparator
+        // says. Behavior for parseable inputs is byte-identical to before.
         $d = cmpSemverPrecedence($b['version'], $a['version']);
-        return $d !== 0 ? $d : strcmp($b['name'], $a['name']);
+        return ($d !== null && $d !== 0) ? $d : strcmp($b['name'], $a['name']);
     });
     return $tags;
 }
