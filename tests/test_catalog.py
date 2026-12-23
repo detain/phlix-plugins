@@ -1566,6 +1566,34 @@ class TestWorkflowContract:
         )
         assert r.returncode == 0, f"catalog gate reddens the live catalog: {r.stderr}"
 
+    def test_schema_job_ajv_leg_is_byte_pinned(self, validate_wf):
+        """(plugins-001) The schema job's ajv leg is the Draft-2020 validator
+        every catalog release passes through. Mirroring the jq byte-pin above,
+        pin its FULL invocation — extracted from the step itself (not the raw
+        file, so a comment mention cannot stand in for the command), with
+        backslash continuations flattened and whole-line comments stripped —
+        and require exact equality: a silent version float breaks the M-07
+        toolchain law, a dropped --spec=draft2020 or -c ajv-formats breaks a
+        documented landmine, and a deleted step silently drops the gate.
+        Every one of those must redden the suite and force a lockstep edit."""
+        marker = (
+            "      - name: Validate plugins.json against plugins.schema.json\n"
+            "        run: |\n"
+        )
+        i = validate_wf.index(marker) + len(marker)
+        nxt = validate_wf.find("\n      - name: ", i)
+        end = nxt if nxt != -1 else len(validate_wf)
+        body = "\n".join(ln[10:] if ln.startswith(" " * 10) else ln
+                         for ln in validate_wf[i:end].splitlines())
+        cmds = [ln for ln in body.splitlines()
+                if ln.strip() and not self._is_comment(ln)]
+        flat = " ".join(" ".join(ln.rstrip().removesuffix("\\") for ln in cmds).split())
+        assert flat == (
+            "npx --yes --package ajv-cli@5.0.0 --package ajv-formats@3.0.1 -- "
+            "ajv validate --spec=draft2020 -s plugins.schema.json "
+            "-d plugins.json -c ajv-formats"
+        ), f"schema job's ajv invocation drifted (or the step vanished): {flat!r}"
+
     def test_no_coverage_annotate_junk_is_tracked(self, repo_root, tmp_path):
         """(M-PHLIX-PLUGINS-04) `coverage --cov-report=annotate` drops
         '<file>,cover' siblings; two were committed once and stayed tracked.
