@@ -1666,6 +1666,98 @@ class TestWorkflowContract:
         )
         assert r.returncode == 0, f"catalog gate reddens the live catalog: {r.stderr}"
 
+    def _update_step_script(self, update_wf, step_name):
+        """Slice one step's run script out of update-checksums.yml, dedented to
+        shell level — the marker-slicer idiom this file already uses for the
+        dispatch guard and the admission queue step. Anchoring on the step's own
+        `- name:` line is what makes a per-step count say something a whole-file
+        substring read cannot: WHICH step holds the invocation. The step name
+        must be unique file-wide, so a duplicate-named decoy carrying the
+        command cannot stand in for the real leg (same guard as the ajv pin
+        below)."""
+        marker = "      - name: " + step_name + "\n"
+        found = update_wf.count(marker)
+        assert found == 1, (
+            f"update-checksums.yml step {step_name!r} appears {found} times; the "
+            "per-step gate pin needs it present exactly once (plugins-022)")
+        i = update_wf.index(marker) + len(marker)
+        nxt = update_wf.find("\n      - name: ", i)
+        end = nxt if nxt != -1 else len(update_wf)
+        slice_ = update_wf[i:end]
+        run = re.search(r"^ {8}run: [>|]\s*$", slice_, re.M)
+        assert run is not None, f"step {step_name!r} has no block-scalar run script"
+        body = slice_[run.end():]
+        return "\n".join(ln[10:] if ln.startswith(" " * 10) else ln
+                         for ln in body.splitlines()) + "\n"
+
+    def test_updater_gate_invocations_are_counted_and_named(self, update_wf):
+        """(plugins-022 / S-plugins-015) The catalog gate travels with the push
+        TWICE: once in the "Validate catalog before push" step, attesting the
+        COMPUTED file, and once as the post-rebase re-gate inside the "Push
+        changes" loop, attesting the MERGED bytes that actually land (CAT-1 —
+        bot pushes never re-trigger validate-catalog.yml). The substring pin
+        above cannot see a deletion: drop either leg and the survivor still
+        satisfies `invoke in update_wf`, so the failure mode changes silently —
+        malformed output reaches git add/commit ungated, or a rebased catalog
+        pushes ungated. Pin the COUNT per named step (exactly one each) and the
+        file-wide total (exactly 2), counted on the step's own non-comment run
+        script so a prose mention of the command cannot feed the count."""
+        invoke = "jq -e -r -f scripts/catalog-gate.jq plugins.json"
+        for step in ("Validate catalog before push", "Push changes"):
+            script = self._update_step_script(update_wf, step)
+            code = "\n".join(ln for ln in script.splitlines() if not self._is_comment(ln))
+            assert code.count(invoke) == 1, (
+                f"{step!r} invokes the catalog gate {code.count(invoke)} times; "
+                "the law is exactly one per step — the pre-push validation and "
+                "the push-loop re-gate (plugins-022)")
+        total = sum(1 for ln in update_wf.splitlines()
+                    if invoke in ln and not self._is_comment(ln))
+        assert total == 2, (
+            f"catalog-gate invocations in update-checksums.yml drifted to {total}; "
+            "the updater is pinned at 2 — pre-push validation step plus the "
+            "post-rebase re-gate in the push loop (plugins-022)")
+
+    def test_fork_guard_refuse_leg_is_conditioned_not_mere_echo(self, update_wf):
+        """(plugins-021 / S-plugins-015) The workflow-side M-13 fork stop is a
+        CONDITIONAL, not a print: the REFUSE echoes and their `exit 1` must sit
+        INSIDE the `if [ "${GITHUB_REPOSITORY_OWNER}" != "detain" ]; then` leg.
+        TestRefusalVocabulary::test_workflow_refusal_echoes_speak_refuse greps
+        those strings in the file, so deleting the guard and keeping the echoes
+        (the plant plugins-021 names) passes it while the defense-in-depth layer
+        is gone. Slice the step's own run script, walk it with if/fi nesting, and
+        require every REFUSE-bearing line and the exit inside the owner leg —
+        echoes hoisted above the guard, below its `fi`, or stranded by a deleted
+        guard all redden here."""
+        script = self._update_step_script(
+            update_wf, "Refuse to run outside the official repo")
+        code = [ln.strip() for ln in script.splitlines()
+                if ln.strip() and not self._is_comment(ln)]
+        guard = 'if [ "${GITHUB_REPOSITORY_OWNER}" != "detain" ]; then'
+        assert code.count(guard) == 1, (
+            "the fork guard's owner-conditional is missing, bent or duplicated — "
+            "the REFUSE leg below it must be CONDITIONED on it (plugins-021)")
+        # Walk the guard's own leg: depth 1 from its `then`, closed by the
+        # matching `fi` (nested ifs would deepen it). Lines outside the leg are
+        # never added, so an early `fi` or a hoisted echo falls out of `leg`.
+        leg = []
+        depth = 1
+        for ln in code[code.index(guard) + 1:]:
+            if re.match(r"if\b", ln):
+                depth += 1
+            elif re.match(r"fi\b", ln):
+                depth -= 1
+                if depth == 0:
+                    break
+            if depth >= 1:
+                leg.append(ln)
+        refusals = [ln for ln in code if "REFUSE" in ln]
+        assert refusals, "the fork guard prints no REFUSE verdict at all"
+        for ln in refusals:
+            assert ln in leg, f"REFUSE echo outside the owner-conditional: {ln}"
+        assert "exit 1" in leg, (
+            "the fork guard's stop no longer exits inside the owner-conditional "
+            "— echoes alone do not refuse (plugins-021)")
+
     def test_schema_job_ajv_leg_is_byte_pinned(self, validate_wf):
         """(plugins-001) The schema job's ajv leg is the Draft-2020 validator
         every catalog release passes through. Mirroring the jq byte-pin above,
