@@ -21,5 +21,9 @@ globs: tests/**/*.py, pytest.ini, requirements-test.txt
   canonical order `[name, dev-last, version]`, unique `(name, version)` pairs,
   `ref` 40-char lowercase hex, `artifactSha256` 64-char lowercase hex, `version`
   either semver or the literal `"dev"`, and `dev` entries always `verified: false`.
-- Curation checks (`summary`, `description`, `tags`) apply only to entries with
-  `verified: true` — auto-discovered entries start un-verified and un-curated.
+- Curation checks are scoped per field: `summary` is required on every non-dev
+  release entry (`test_release_entries_have_summary` — a null summary renders a
+  permanently blank catalog card; dev rows have no card surface and stay
+  exempt), while `description` and `tags` apply only to entries with
+  `verified: true` — auto-discovered entries start un-verified and un-curated
+  for those two.
