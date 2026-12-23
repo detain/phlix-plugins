@@ -1445,11 +1445,53 @@ class TestWorkflowContract:
         ):
             assert not branch_re.match(evil), evil
 
+    def _job_slice(self, validate_wf, job):
+        """Slice one job's YAML text out of validate-catalog.yml (review
+        plugins-002: whole-file substring laws were job-agnostic). The same
+        marker-slicer idiom as _manifest_contract_step: anchor on the
+        two-space-indented job key after `jobs:` and cut at the next job key;
+        the last job runs to EOF. Returns None when the job is absent, so
+        callers must refuse the vacuous pass explicitly."""
+        jobs_block = validate_wf[validate_wf.index("\njobs:\n"):]
+        m = re.search(r"\n {2}" + re.escape(job) + r":(?=\n)", jobs_block)
+        if m is None:
+            return None
+        tail = jobs_block[m.end():]
+        nxt = re.search(r"\n {2}\S", tail)
+        return tail[: nxt.start() + 1] if nxt else tail
+
     def test_pin_drift_checker_blocks_pushes(self, validate_wf):
         """The re-hashing cross-check must never be blanket non-blocking again
-        (M-05): advisory on PRs only, blocking on push."""
-        assert "continue-on-error: ${{ github.event_name == 'pull_request' }}" in validate_wf
+        (M-05): advisory on PRs only, blocking on push — and the sanctioned
+        PR-conditional idiom is scoped to the pin-drift job ITSELF (review
+        plugins-002: the old whole-file substring read "present anywhere" and
+        stayed green when a PR copied the idiom onto a blocking job)."""
+        drift = self._job_slice(validate_wf, "pin-drift")
+        assert drift is not None, "pin-drift job vanished from validate-catalog.yml"
+        code = "\n".join(ln for ln in drift.splitlines() if not self._is_comment(ln))
+        assert "continue-on-error: ${{ github.event_name == 'pull_request' }}" in code
+        assert code.count("continue-on-error") == 1, (
+            "pin-drift carries more than the one sanctioned continue-on-error"
+        )
         assert "continue-on-error: true" not in validate_wf
+
+    def test_no_blocking_job_carries_continue_on_error(self, validate_wf):
+        """(review plugins-002) schema/pytest/manifest/updater-sim gate the
+        merge: a continue-on-error in ANY form on them — bare true, or the
+        PR-conditional idiom sanctioned for pin-drift — downgrades their red
+        to a warning exactly when a PR is in the dock. Slice per job and
+        demand absence; the job-key inventory is asserted too, so a sixth job
+        cannot join the file unclassified (zero-drop idiom, S-plugins-016)."""
+        jobs_block = validate_wf[validate_wf.index("\njobs:\n"):]
+        found = re.findall(r"\n {2}([A-Za-z0-9_-]+):(?=\n)", jobs_block)
+        assert set(found) == {"schema", "pytest", "pin-drift", "manifest", "updater-sim"}, (
+            f"workflow job inventory drifted: {found} — classify new jobs here before adding them"
+        )
+        for job in ("schema", "pytest", "manifest", "updater-sim"):
+            s = self._job_slice(validate_wf, job)
+            assert s is not None, f"{job} job vanished from validate-catalog.yml"
+            code = "\n".join(ln for ln in s.splitlines() if not self._is_comment(ln))
+            assert "continue-on-error" not in code, f"{job} job carries continue-on-error"
 
     def test_trust_boundary_guards_are_carried(self, updater_php):
         """M-04 guards: effective-URL ownership assertion, org assertion on repo
