@@ -4157,6 +4157,28 @@ class TestUpdaterSimFixtures:
         assert "release version 1.0.0 -> 1.1.0 (tag 'v1.1.0', verified carry=true)" in log
         assert "TRUST" not in log
 
+    def test_updater_fixture_carry_dev_launder(self, repo_root, tmp_path):
+        """phlix-plugins-033 (S-plugins-022): the carryVerified fallback
+        excludes dev rows. A baseline whose ONLY verified=true row is the dev
+        entry (gate-illegal poison, the shape dev_reset seeds) beside an
+        unverified release must roll forward to verified=false — a dev
+        attestation can never launder trust onto a release row. The lineage
+        probe never even runs (nothing to carry), so there is no TRUST line;
+        the dev refresh scrubs the poison. Red at the parent: the old
+        any-entry fallback returned the dev row's true."""
+        catalog, log = self._run_sim(repo_root, "carry_dev_launder", tmp_path)
+        rows = self._entries(catalog, "phlix-plugin-simlaunder")
+        releases = self._releases(rows)
+        assert [e["version"] for e in releases] == ["1.1.0"], releases
+        entry = releases[0]
+        assert entry["verified"] is False
+        assert entry["ref"] == "e" * 40
+        assert entry["artifactSha256"] == "f" * 64
+        dev = [e for e in rows if e["version"] == "dev"][0]
+        assert dev["verified"] is False
+        assert "release version 1.0.0 -> 1.1.0 (tag 'v1.1.0', verified carry=false)" in log
+        assert "TRUST" not in log
+
     def test_updater_fixture_release_lineage_ahead_and_missing(self, repo_root, tmp_path):
         """The lineage gate FIRES on a moved roll-forward pin: a mapped
         'ahead' keeps trust; an UNLISTED pair fails closed to 'unknown' —

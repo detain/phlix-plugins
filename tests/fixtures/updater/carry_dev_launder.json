@@ -1,0 +1,84 @@
+{
+  "comment": "phlix-plugins-033 (S-plugins-022) carry laundering law. phlix-plugin-simlaunder's baseline has an UNVERIFIED release row (1.0.0, verified=false) beside a POISONED dev row (verified=true — gate-illegal, the same shape dev_reset seeds). The newest tag (1.1.0) answers 'ahead' in the lineage map, so if the fallback ever read the dev attestation the launder would pass every downstream gate check. Expected: the release carry declines the dev row — exactly one release row 1.1.0 with verified=false and NO TRUST line (the lineage probe never runs when there is nothing to carry) — and the dev refresh scrubs the poison. Red at the parent: the old fallback loop returned the dev row's verified=true and the new row shipped attested.",
+  "plugins": {
+    "schemaVersion": 2,
+    "name": "Phlix Plugin Catalog",
+    "description": "Fixture baseline catalog",
+    "homepage": "https://github.com/detain/phlix-plugins",
+    "plugins": [
+      {
+        "name": "phlix-plugin-simlaunder",
+        "title": "Sim Simlaunder",
+        "type": "metadata-provider",
+        "repo": "https://github.com/detain/phlix-plugin-simlaunder",
+        "ref": "cccccccccccccccccccccccccccccccccccccccc",
+        "artifactSha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "version": "1.0.0",
+        "minServerVersion": "1.0.0",
+        "verified": false,
+        "deprecated": false,
+        "yanked": false,
+        "author": "detain",
+        "tags": [
+          "sim"
+        ]
+      },
+      {
+        "name": "phlix-plugin-simlaunder",
+        "title": "Sim Simlaunder",
+        "type": "metadata-provider",
+        "repo": "https://github.com/detain/phlix-plugin-simlaunder",
+        "ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "artifactSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "version": "dev",
+        "minServerVersion": "1.0.0",
+        "verified": true,
+        "deprecated": false,
+        "yanked": false,
+        "author": "detain",
+        "tags": [
+          "sim"
+        ]
+      }
+    ]
+  },
+  "discovery": [
+    "phlix-plugin-simlaunder"
+  ],
+  "allowlist": {
+    "admit": [
+      "phlix-plugin-simlaunder"
+    ],
+    "pending": [],
+    "retired": []
+  },
+  "state": {
+    "phlix-plugin-simlaunder": {
+      "ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "manifest": {
+        "name": "phlix-plugin-simlaunder",
+        "type": "metadata-provider",
+        "version": "9.9.9",
+        "phlix_min_server_version": "1.0.0"
+      },
+      "topics": [
+        "sim"
+      ],
+      "tagged": {
+        "ref": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "name": "v1.1.0",
+        "manifest": {
+          "name": "phlix-plugin-simlaunder",
+          "type": "metadata-provider",
+          "version": "1.1.0",
+          "phlix_min_server_version": "1.0.0"
+        }
+      }
+    }
+  },
+  "lineage": {
+    "phlix-plugin-simlaunder cccccccccccccccccccccccccccccccccccccccc eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee": "ahead"
+  }
+}

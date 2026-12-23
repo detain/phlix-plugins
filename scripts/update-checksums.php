@@ -639,13 +639,14 @@ function computeSyncedTags(array $topics, array $curatedTags, array $dynamicDeny
 
 function carryVerified(array $entriesWithName): bool
 {
-    // Prefer the OLD release entry (non-dev) verified flag; fall back to any
-    // entry. Auto-added/unknown plugins default to false (default-deny).
+    // The OLD release entry (non-dev) verified flag is the ONLY source of
+    // carried trust; dev rows are excluded from the fallback too
+    // (phlix-plugins-033). A dev attestation is not evidence about a release
+    // pin, and the dev refresh forces verified=false anyway — so a poisoned
+    // (gate-illegal) dev row must never launder attestation onto a release
+    // row. Auto-added/unknown plugins default to false (default-deny).
     foreach ($entriesWithName as $entry) {
         if (($entry['version'] ?? '') !== DEV_VERSION && ($entry['verified'] ?? false) === true) return true;
-    }
-    foreach ($entriesWithName as $entry) {
-        if (($entry['verified'] ?? false) === true) return true;
     }
     return false;
 }
