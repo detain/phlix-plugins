@@ -1663,6 +1663,45 @@ class TestWorkflowContract:
         assert [owning_job(i) for i in needs] == ["pin-drift", "manifest"], \
             "a needs: schema edge left its job (moved, or decoyed elsewhere)"
 
+    def test_pytest_job_asserts_jq_and_git_binaries(self, validate_wf):
+        """(plugins-005) Seventeen python legs self-skip when jq/git are absent
+        from the venue, and the pytest job asserted no binaries — a runner image
+        that lost jq or git would silently shrink whole law families on a GREEN
+        run. Pin the job-level guard step as a step-slice: extracted from the
+        pytest job itself (a comment mention cannot stand in), its two command
+        lines byte-exact and in order, each an exact mirror of the updater-sim
+        php guard idiom (`command -v php ...`, review M-07 lineage), and the
+        step positioned BEFORE `Run pytest tests` — a guard that runs after the
+        suite is decoration. The in-test skips stay as written: this step makes
+        their absence red at job level, so they remain venue-portability
+        conveniences for local runs, never silent CI coverage holes."""
+        marker = (
+            "      - name: Assert runner binaries (jq, git)\n"
+            "        run: |\n"
+        )
+        assert validate_wf.count(marker) == 1, \
+            "jq/git guard step missing from the workflow, or duplicated as a decoy"
+        pytest_slice = validate_wf[validate_wf.index("\n  pytest:"):
+                                   validate_wf.index("\n  pin-drift:")]
+        assert marker in pytest_slice, "jq/git guard step left the pytest job"
+        # The guard must PRECEDE the suite it protects, within the same job.
+        assert pytest_slice.index(marker) < pytest_slice.index(
+            "      - name: Run pytest tests\n"
+        ), "jq/git guard step no longer runs before the pytest step"
+        i = pytest_slice.index(marker) + len(marker)
+        nxt = pytest_slice.find("\n      - name: ", i)
+        end = nxt if nxt != -1 else len(pytest_slice)
+        cmds = [ln[10:] for ln in pytest_slice[i:end].splitlines()
+                if ln.strip() and not self._is_comment(ln)]
+        php_guard = ("command -v php >/dev/null 2>&1 "
+                     "|| { echo '::error::php missing from runner image'; exit 1; }")
+        assert php_guard in validate_wf, \
+            "the updater-sim php guard being mirrored has itself vanished"
+        assert cmds == [
+            php_guard.replace("php", "jq"),
+            php_guard.replace("php", "git"),
+        ], f"jq/git guard lines drifted (or the step vanished): {cmds!r}"
+
     def test_no_coverage_annotate_junk_is_tracked(self, repo_root, tmp_path):
         """(M-PHLIX-PLUGINS-04) `coverage --cov-report=annotate` drops
         '<file>,cover' siblings; two were committed once and stayed tracked.

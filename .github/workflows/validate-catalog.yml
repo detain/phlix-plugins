@@ -229,6 +229,18 @@ jobs:
           # linter too. Checks the repo Python this job actually executes.
           python -m ruff check tests/
 
+      - name: Assert runner binaries (jq, git)
+        run: |
+          # (review plugins-005) Seventeen python legs in the suite self-skip when
+          # jq/git are absent from the venue; the pytest job asserted no binaries,
+          # so a runner image that lost one would quietly shrink whole law
+          # families on a GREEN run. Mirror the updater-sim job's php guard
+          # idiom (command -v, ::error::, exit 1): absence is RED at job level
+          # here, so the in-test skips stay venue-portability conveniences for
+          # local runs, never silent coverage holes on CI.
+          command -v jq >/dev/null 2>&1 || { echo '::error::jq missing from runner image'; exit 1; }
+          command -v git >/dev/null 2>&1 || { echo '::error::git missing from runner image'; exit 1; }
+
       - name: Run pytest tests
         run: |
           # (review phlix-plugins-026) bare pytest, no coverage: the flags collected
