@@ -1593,14 +1593,59 @@ class TestWorkflowContract:
                 assert re.fullmatch(r"[0-9a-f]{40}", ref), f"{wf.name}:{i}: unpinned action ref: {line.strip()}"
         assert seen >= 8, f"expected the whole action fleet, saw {seen}"
 
-    def test_manifest_schema_fetch_is_pinned(self, validate_wf):
+    def test_manifest_schema_fetch_is_pinned(self, repo_root, validate_wf):
         """M-08: the BLOCKING manifest gate's schema authority must be fetched at
         a pinned phlix-shared TAG and compared to a committed sha256 digest —
-        floating master lets upstream silently redefine the install contract."""
+        floating master lets upstream silently redefine the install contract.
+        (S-plugins-013, finding plugins-019) The two literals are externalized
+        to scripts/manifest-contract.env, which the fetch step sources; the
+        shape law now reads the authority file, and the companion test below
+        pins its exact current values."""
         assert "phlix-shared/master/schemas" not in validate_wf
-        assert re.search(r"PHLIX_SHARED_REF='v\d+\.\d+\.\d+'", validate_wf)
-        assert re.search(r"MANIFEST_SCHEMA_SHA256='[0-9a-f]{64}'", validate_wf)
+        env_text = (repo_root / "scripts" / "manifest-contract.env").read_text()
+        assert re.search(r"PHLIX_SHARED_REF='v\d+\.\d+\.\d+'", env_text)
+        assert re.search(r"MANIFEST_SCHEMA_SHA256='[0-9a-f]{64}'", env_text)
         assert "not the pinned digest" in validate_wf
+
+    def test_manifest_contract_env_authority_is_pinned(self, repo_root, validate_wf):
+        """(review plugins-019 / S-plugins-013) The manifest gate's schema
+        authority is a NAMED FILE: scripts/manifest-contract.env carries the
+        only PHLIX_SHARED_REF + MANIFEST_SCHEMA_SHA256 assignments, the fetch
+        step sources it, and no in-workflow literal survives to be swapped in
+        private. This inventory pin holds the EXACT current values —
+        ROTATE-AT-RELEASE: when phlix-shared moves the install contract, bump
+        the env file (ref + the sha256 of schemas/manifest.schema.json AT that
+        tag) and the two literals here together in the same PR; a coordinated
+        swap touching only the workflow, or only one of the pair, reddens
+        here."""
+        env_text = (repo_root / "scripts" / "manifest-contract.env").read_text()
+        assert "PHLIX_SHARED_REF='v0.60.0'" in env_text
+        assert (
+            "MANIFEST_SCHEMA_SHA256="
+            "'3dd7739c19a942564ee7553245695b1a8cdd07969f467dda5d513ed62a1d8430'"
+        ) in env_text
+        # the rotate-at-release note is part of the authority, not a comment
+        # the suite could lose sight of.
+        assert "ROTATE-AT-RELEASE" in env_text
+        # the workflow SOURCES the named file (byte-pinned command line, not
+        # a comment mention) and fails closed when the authority is absent.
+        assert ". scripts/manifest-contract.env" in validate_wf
+        assert "test -f scripts/manifest-contract.env" in validate_wf
+        # Zero in-workflow assignments: a re-introduced literal is exactly the
+        # mutation this step externalized the values to make visible (an
+        # in-workflow swap must now touch the named authority file, and this
+        # pin plus the inventory above turn any private copy red).
+        for ln in validate_wf.splitlines():
+            if self._is_comment(ln):
+                continue
+            assert not re.match(
+                r"\s*(export\s+)?(PHLIX_SHARED_REF|MANIFEST_SCHEMA_SHA256)=", ln
+            ), f"in-workflow authority literal reintroduced: {ln.strip()}"
+        # the env file stays a well-formed shell fragment: exactly the two
+        # assignments under its comment header, nothing executable beyond them.
+        code = [ln for ln in env_text.splitlines()
+                if ln.strip() and not ln.lstrip().startswith("#")]
+        assert len(code) == 2, f"authority file drifted from the two-assignment shape: {code}"
 
     def test_catalog_gate_script_gates_both_paths(self, repo_root, update_wf, validate_wf):
         """scripts/catalog-gate.jq is the single structural source of truth: the

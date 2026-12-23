@@ -395,22 +395,32 @@ jobs:
           # fetching it from a FLOATING ref (master) meant any push to phlix-shared
           # master silently redefined the install contract this job enforces. Pin
           # to a release tag AND assert the fetched bytes hash to the digest
-          # committed below; a contract move is then a deliberate, reviewed edit
-          # (bump both ref + digest together), never silent drift. The digest is
-          # the sha256 of the file AT that tag (verified equal to the old master
-          # bytes when this pin landed — zero behavior change at pinning time).
-          # 2026-12-01 rotation (S-registry-14): PHLIX_SHARED_REF v0.52.0 ->
-          # v0.59.0 for currency with the current shared release. The digest is
-          # KEPT because schemas/manifest.schema.json is byte-identical across
-          # that span (tag blobs re-verified: same sha256 at v0.52.0 and
-          # v0.59.0) — a contract move would have required bumping both.
-          # 2026-12-16 rotation (dep-wave): v0.59.0 -> v0.60.0, same posture —
-          # the raw fetch at BOTH tags hashes byte-identical to the retained
-          # digest below, so the manifest contract is unmoved and gate behavior
-          # is unchanged; only the schema file's current release anchor moves.
+          # committed in the authority file; a contract move is then a deliberate,
+          # reviewed edit (bump both ref + digest together), never silent drift.
+          # The digest is the sha256 of the file AT that tag (verified equal to
+          # the old master bytes when this pin landed — zero behavior change at
+          # pinning time).
+          # (S-plugins-013, finding plugins-019) The authority VALUES — pinned ref
+          # + digest, with their rotation history and the rotate-at-release note —
+          # live in scripts/manifest-contract.env, the single named file a pin
+          # rotation edits. There is no in-workflow literal left to swap: this
+          # step sources the env file and fails loudly if it is absent or sets
+          # nothing, and the inventory test
+          # (TestWorkflowContract.test_manifest_contract_env_authority_is_pinned)
+          # pins both exact values and reddens on any re-introduced in-workflow
+          # assignment, so a coordinated swap must move the authority file and its
+          # named pin in the same PR.
           set -euo pipefail
-          PHLIX_SHARED_REF='v0.60.0'
-          MANIFEST_SCHEMA_SHA256='3dd7739c19a942564ee7553245695b1a8cdd07969f467dda5d513ed62a1d8430'
+          test -f scripts/manifest-contract.env || {
+            echo "ERROR: scripts/manifest-contract.env missing — the manifest gate has no schema authority to fetch at" >&2
+            exit 1
+          }
+          # POSIX source (no shebang needed; the file is comments + two
+          # assignments). The :? guards turn a gutted env file into a named
+          # failure instead of an empty-URL curl or an empty-digest comparison.
+          . scripts/manifest-contract.env
+          : "${PHLIX_SHARED_REF:?PHLIX_SHARED_REF not set by scripts/manifest-contract.env}"
+          : "${MANIFEST_SCHEMA_SHA256:?MANIFEST_SCHEMA_SHA256 not set by scripts/manifest-contract.env}"
           curl -fsSL --retry 3 --max-time 30 \
             "https://raw.githubusercontent.com/detain/phlix-shared/${PHLIX_SHARED_REF}/schemas/manifest.schema.json" \
             -o manifest.schema.json
