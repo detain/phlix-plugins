@@ -70,6 +70,46 @@ jobs:
           token: ${{ secrets.GITHUB_TOKEN }}
           fetch-depth: 1
 
+      - name: Gate dispatch initiator
+        if: github.event_name == 'repository_dispatch'
+        env:
+          DISPATCH_INITIATOR: ${{ github.event.client_payload.initiator }}
+        run: |
+          # plugins-020: repository_dispatch type plugin-push can be fired by ANY
+          # principal holding write access, and the run it starts rewrites the
+          # catalog trust root. The payload used to be read by nothing at all, so
+          # the event carried no attributable caller: a write-scope actor could
+          # force an out-of-band re-mint and no log line said who asked (the
+          # fork-owner guard below bounds WHERE the updater may run, never WHO
+          # woke it). The dispatch leg now names its caller: the run refuses
+          # before a byte of the sweep happens unless client_payload.initiator is
+          # on the committed allowlist scripts/dispatch-initiators.json. An
+          # absent or empty initiator refuses too — fail closed, "run now" is no
+          # longer unattributable. push and cron legs are untouched: the step is
+          # conditioned on the dispatch event alone, and it sits BEFORE every
+          # network step so a refusal costs no fetches.
+          set -eu
+          allowlist=scripts/dispatch-initiators.json
+          if [ ! -f "$allowlist" ]; then
+            echo "::error::REFUSE: dispatch initiator gate is blind — $allowlist is missing from the checkout, refusing an out-of-band re-mint"
+            exit 1
+          fi
+          initiator="${DISPATCH_INITIATOR:-}"
+          # The payload value is attacker-chosen text: defuse it the way the
+          # updater defuses every untrusted string (logSafe in
+          # scripts/update-checksums.php) before it reaches the job log, so a
+          # crafted initiator cannot forge extra workflow commands or lines.
+          shown=$(printf '%s' "$initiator" | LC_ALL=C tr -cd '[:print:]' | sed 's/::/: :/g' | cut -c1-80)
+          if [ -z "$initiator" ]; then
+            echo "::error::REFUSE: repository_dispatch plugin-push carried no client_payload.initiator — a dispatch must name its caller (see $allowlist)"
+            exit 1
+          fi
+          if ! jq -e --arg n "$initiator" '(.initiators // []) | index($n) != null' "$allowlist" >/dev/null 2>&1; then
+            echo "::error::REFUSE: dispatch initiator '$shown' is not on $allowlist — out-of-band re-mint refused"
+            exit 1
+          fi
+          echo "dispatch initiator '$shown' is on the committed allowlist — proceeding"
+
       - name: Verify php available
         run: |
           command -v php || { echo "ERROR: php CLI not available"; exit 1; }

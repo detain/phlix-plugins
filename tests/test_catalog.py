@@ -2852,6 +2852,171 @@ class TestWorkflowContract:
         assert "OK: master leads the latest published tag v2.4.0 by 2 commit(s)" in r.stdout
 
 
+class TestDispatchInitiatorGuard:
+    """(plugins-020 — phlix-plugins::S-plugins-014) repository_dispatch type
+    plugin-push is fireable by EVERY principal holding write access, and the
+    run it starts rewrites the catalog trust root. The dispatch leg must
+    therefore name its caller: a guard step checks
+    github.event.client_payload.initiator against the committed allowlist
+    scripts/dispatch-initiators.json and refuses (::error:: + exit 1) before
+    any network step runs. The alternative acceptance path — dropping the
+    trigger so the 6-hourly cron stands alone — is pinned too: exactly one of
+    the two shapes may hold, and a live dispatch trigger WITHOUT the guard
+    reddens here. The cron and push triggers are pinned byte-unchanged
+    beside it."""
+
+    GUARD_MARKER = (
+        "      - name: Gate dispatch initiator\n"
+        "        if: github.event_name == 'repository_dispatch'\n"
+        "        env:\n"
+        "          DISPATCH_INITIATOR: ${{ github.event.client_payload.initiator }}\n"
+        "        run: |\n"
+    )
+    ALLOWLIST_REL = "scripts/dispatch-initiators.json"
+
+    @pytest.fixture
+    def update_wf(self, repo_root):
+        return (repo_root / ".github" / "workflows" / "update-checksums.yml").read_text()
+
+    @staticmethod
+    def _has_dispatch_trigger(update_wf):
+        """The dispatch trigger is live iff `repository_dispatch:` is a real
+        two-space key of the `on:` block — a comment mention cannot equal the
+        bare key line."""
+        on_block = update_wf[: update_wf.index("\njobs:")]
+        return re.search(r"^ {2}repository_dispatch:", on_block, re.M) is not None
+
+    def _guard_run_body(self, update_wf):
+        """The guard step's shell body, dedented — the same idiom the admission
+        family uses: extracted from the step itself, so a comment-sized
+        substring elsewhere in the file cannot satisfy a byte-exact pin."""
+        i = update_wf.index(self.GUARD_MARKER) + len(self.GUARD_MARKER)
+        nxt = update_wf.find("\n      - name: ", i)
+        end = nxt if nxt != -1 else len(update_wf)
+        return "\n".join(ln[10:] if ln.startswith(" " * 10) else ln
+                         for ln in update_wf[i:end].splitlines()) + "\n"
+
+    def _stage_guard(self, repo_root, tmp_path, with_allowlist=True):
+        """Stage the guard body as a script in a workspace mirror; the
+        allowlist travels only when requested (the fail-closed leg needs its
+        absence)."""
+        if with_allowlist:
+            dst = tmp_path / self.ALLOWLIST_REL
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(repo_root / self.ALLOWLIST_REL, dst)
+        script = tmp_path / "guard_dispatch.sh"
+        script.write_text(self._guard_run_body(
+            (repo_root / ".github" / "workflows" / "update-checksums.yml").read_text()))
+        return script
+
+    def _run_guard(self, script, tmp_path, initiator):
+        return subprocess.run(
+            ["bash", str(script)], cwd=tmp_path,
+            env={"PATH": "/usr/bin:/bin", "HOME": str(tmp_path),
+                 "DISPATCH_INITIATOR": initiator},
+            capture_output=True, text=True, timeout=60,
+        )
+
+    def test_dispatch_trigger_is_gated_or_dropped(self, update_wf):
+        """The acceptance fork: a live dispatch trigger implies the initiator
+        guard step, exactly once, byte-exact (its `if:` condition and its env
+        expression read the client_payload initiator — those lines are part of
+        the marker). No dispatch trigger at all implies no guard either — the
+        cron-stands-alone path must not leave a dead step behind."""
+        if self._has_dispatch_trigger(update_wf):
+            assert update_wf.count(self.GUARD_MARKER) == 1, (
+                "the plugin-push dispatch trigger is live but the initiator "
+                "guard step is missing, bent, or duplicated (plugins-020)")
+            assert self.ALLOWLIST_REL in update_wf, \
+                "the guard must check against the committed allowlist path"
+        else:
+            assert self.GUARD_MARKER not in update_wf, \
+                "dispatch trigger was dropped but its guard step survived"
+
+    def test_dispatch_guard_sits_between_checkout_and_network(self, update_wf):
+        """Ordering: the guard reads the allowlist FROM THE CHECKOUT, so it
+        must run after `Checkout`, and it must refuse BEFORE every step that
+        touches the network — a guard that runs after the sweep is decoration.
+        Slice by step name so a reordering reddens with the real neighbours."""
+        if not self._has_dispatch_trigger(update_wf):
+            pytest.skip("dispatch trigger dropped — nothing to order")
+        names = re.findall(r"^      - name: (.+)$", update_wf, re.M)
+        i_guard = names.index("Gate dispatch initiator")
+        assert names.index("Checkout") < i_guard, \
+            "guard runs before the checkout — the allowlist file would not exist yet"
+        for network in ("Verify php available", "Get plugins.json",
+                        "Compute updated checksums"):
+            assert i_guard < names.index(network), \
+                f"guard no longer precedes the network step {network!r}"
+
+    def test_dispatch_initiator_allowlist_shape(self, repo_root):
+        """The committed allowlist parses as {initiators: [...]}: a non-empty,
+        sorted, unique list of GitHub-login-shaped names, and it admits the
+        repo owner — the same `detain` the fork-owner guard pins, so the
+        operator's own manual dispatches keep working."""
+        data = json.loads((repo_root / self.ALLOWLIST_REL).read_text())
+        assert set(data) == {"initiators"}, f"allowlist keys drifted: {sorted(data)}"
+        names = data["initiators"]
+        assert isinstance(names, list) and names, ".initiators must be a non-empty list"
+        login = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$")
+        for n in names:
+            assert isinstance(n, str) and login.fullmatch(n), f"malformed GitHub login: {n!r}"
+        assert names == sorted(names), ".initiators must be sorted (review-diffable)"
+        assert len(set(names)) == len(names), ".initiators carries duplicate entries"
+        assert "detain" in names, "the owner login must stay on its own dispatch allowlist"
+
+    @pytest.mark.parametrize(("initiator", "expect_refuse"), [
+        ("detain", False),
+        ("mallory", True),
+        ("", True),
+        ("detain; echo pwned", True),
+    ])
+    def test_guard_verdicts_executably(self, repo_root, tmp_path, initiator, expect_refuse):
+        """Teeth: run the REAL guard body under bash with the committed
+        allowlist staged. The listed login passes quietly; an unlisted login,
+        an absent (empty) initiator and a workflow-command-forging string all
+        refuse with rc 1 and a ::error:: annotation carrying the REFUSE token
+        — the fail-closed law is runtime behavior, not a string literal."""
+        bash, jq = shutil.which("bash"), shutil.which("jq")
+        if bash is None or jq is None:  # pragma: no cover - ubuntu runners ship both
+            pytest.skip("bash/jq unavailable in this venue")
+        r = self._run_guard(self._stage_guard(repo_root, tmp_path), tmp_path, initiator)
+        if expect_refuse:
+            assert r.returncode == 1, f"guard accepted {initiator!r}: {r.stdout!r}"
+            assert "::error::REFUSE:" in r.stdout, r.stdout
+        else:
+            assert r.returncode == 0, f"guard refused its own allowlist: {r.stdout!r}"
+            assert "is on the committed allowlist" in r.stdout, r.stdout
+
+    def test_guard_is_blind_without_the_allowlist(self, repo_root, tmp_path):
+        """Fail-closed on the gate's own tooling: with scripts/dispatch-
+        initiators.json absent from the workspace, the guard must refuse rather
+        than wave the dispatch through — a missing allowlist is never read as
+        'anyone may dispatch'."""
+        bash, jq = shutil.which("bash"), shutil.which("jq")
+        if bash is None or jq is None:  # pragma: no cover - ubuntu runners ship both
+            pytest.skip("bash/jq unavailable in this venue")
+        script = self._stage_guard(repo_root, tmp_path, with_allowlist=False)
+        r = self._run_guard(script, tmp_path, "detain")
+        assert r.returncode == 1, f"guard sailed past a missing allowlist: {r.stdout!r}"
+        assert "::error::REFUSE:" in r.stdout, r.stdout
+
+    def test_cron_and_push_triggers_byte_unchanged(self, update_wf):
+        """The acceptance clause that only the dispatch leg moved: the 6-hourly
+        cron and the master-only push trigger keep their exact original bytes,
+        and — while the trigger stands — so does the dispatch key's `types`
+        list. Regexes anchor on whole key lines so a comment mention cannot
+        stand in for a real trigger."""
+        assert update_wf.count("- cron: '0 */6 * * *'") == 1, \
+            "the updater's 6-hourly cron literal moved"
+        assert re.search(r"^ {2}push:\n(?:.*\n)*? {4}branches: \[master\]\n",
+                         update_wf, re.M), "the master-only push trigger moved"
+        if self._has_dispatch_trigger(update_wf):
+            assert re.search(r"^ {2}repository_dispatch:\n {4}types: \[plugin-push\]\n",
+                             update_wf, re.M), \
+                "the dispatch trigger's types list moved"
+
+
 class TestDistributedArtifactTicketBan:
     """(phlix-plugins-021 — review plugins-catalog) The distributed artifacts —
     README.md, plugins.schema.json and plugins.json are what every catalog

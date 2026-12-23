@@ -271,8 +271,10 @@ different actor:
   (a backwards move, or a pinned version outside the semver grammar) resets it
   to `false` (re-attestation, see the workflow header). New auto-discovered entries start `verified: false`.
 - **Triggers:** a 6-hourly cron, a push to `master` (the only branch), and manual
-  `repository_dispatch` of type `plugin-push` (the payload is never read — a
-  dispatch just means "run now").
+  `repository_dispatch` of type `plugin-push` — which must name its caller. The
+  run refuses before any fetch unless `client_payload.initiator` is listed in
+  `scripts/dispatch-initiators.json`, so a dispatch is no longer an anonymous
+  "run now" fired by whoever happens to hold write access.
 - **Shape:** one PHP-first job (`shell_exec` of `gh`/`curl`/`sha256sum` — no
   Python there by owner law), self-gated before push via
   `scripts/catalog-gate.jq` because its own `GITHUB_TOKEN` pushes do not re-run
