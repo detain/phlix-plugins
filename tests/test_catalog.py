@@ -1620,6 +1620,49 @@ class TestWorkflowContract:
             "-d plugins.json -c ajv-formats"
         ), f"schema job's ajv invocation drifted (or the step vanished): {flat!r}"
 
+    def test_containment_guards_and_schema_needs_are_verbatim_pinned(self, validate_wf):
+        """(plugins-003) The pytest and updater-sim jobs EXECUTE repo-authored
+        code, so their fork-containment `if:` guards (validate-catalog.yml:205,
+        :488) are pinned whole-line byte-exactly, and so are the two
+        data-driven jobs' `needs: schema` edges (:252, :355 — M-06: never
+        fetch URLs minted from an unvalidated catalog): exactly two of each,
+        each owned by its job. Deleting or bending either guard, or dropping
+        either edge, reddens the suite. Whole-line equality is what makes the
+        pin decoy-proof: the three comment mentions of `needs: schema` (:48,
+        :249, :353) can never EQUAL the bare key line, and 4-space indentation
+        is YAML job level — a step-level copy could not stand in for either
+        pin."""
+        guard_line = "    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository"
+        needs_line = "    needs: schema"
+        lines = validate_wf.splitlines()
+        assert "jobs:" in lines, "validate-catalog.yml lost its jobs: key"
+
+        # Two-space, value-less key lines after `jobs:` are exactly the job
+        # declarations (the same idiom as the ajv pin's interposed-job arm).
+        jobs_at = [i for i, ln in enumerate(lines)
+                   if i > lines.index("jobs:")
+                   and re.fullmatch(r"  [a-z][a-z0-9-]*:", ln)]
+
+        def owning_job(idx: int) -> str:
+            owners = [lines[j][2:-1] for j in jobs_at if j < idx]
+            assert owners, f"line {idx + 1} precedes every job key"
+            return owners[-1]
+
+        guards = [i for i, ln in enumerate(lines) if ln == guard_line]
+        needs = [i for i, ln in enumerate(lines) if ln == needs_line]
+        assert len(guards) == 2, (
+            "expected both containment guards (:205 pytest, :488 updater-sim); "
+            f"found {len(guards)}"
+        )
+        assert len(needs) == 2, (
+            "expected both `needs: schema` edges (:252 pin-drift, :355 manifest); "
+            f"found {len(needs)}"
+        )
+        assert [owning_job(i) for i in guards] == ["pytest", "updater-sim"], \
+            "a containment guard left its job (moved, or decoyed elsewhere)"
+        assert [owning_job(i) for i in needs] == ["pin-drift", "manifest"], \
+            "a needs: schema edge left its job (moved, or decoyed elsewhere)"
+
     def test_no_coverage_annotate_junk_is_tracked(self, repo_root, tmp_path):
         """(M-PHLIX-PLUGINS-04) `coverage --cov-report=annotate` drops
         '<file>,cover' siblings; two were committed once and stayed tracked.
