@@ -25,7 +25,9 @@ The catalog currently carries **20 plugin names / 40 entries**:
   the count line above regenerate identically** straight from the catalog: it
   compares and fails only, it never rewrites this file. The suite reddens whenever
   README drifts from plugins.json (the updater rewrites the catalog on a 6-hour
-  bot cadence and never touches this file).
+  bot cadence and never touches this file; bot pushes never re-trigger CI, so the
+  suite rides `validate-catalog.yml`'s daily schedule — README reaches a red gate
+  within a day of drifting, with no human push needed).
 
 `plugins.json` stays the source of truth, and remember `master` is not
 operator-live until a catalog release tag is cut
@@ -180,11 +182,14 @@ gate (`scripts/catalog-gate.jq`, re-run inside the updater as a pre-push step:
 valid input, canonical order, pair uniqueness, schema-shape mirror,
 dev-never-verified) at push time. `validate-catalog.yml` reaches bot-era content
 by its other triggers: its three data-trust legs — ajv's full schema check, the
-pin-drift re-hash and the blocking manifest-contract gate — run on every HUMAN
+pin-drift re-hash and the blocking manifest-contract gate — **and the pytest
+suite** run on every HUMAN
 push and PR **and on a daily schedule** (`47 6 * * *` UTC, clear of the
 updater's 06:00 run window), which re-attests `master` as of its checkout with
-no human push needed; the pytest suite runs on human pushes and same-repo PRs
-only (it executes repo Python — not on schedule, not on fork PRs). So a bot-era
+no human push needed; the pytest suite executes repo Python, and a schedule run
+checks out master's own bytes, so it stays inside the M-06 boundary (fork PRs
+still never run it). Only the updater-sim leg — it executes repo PHP — is
+push/same-repo-PR only, **not on schedule**. So a bot-era
 regression reaches a red gate at the next daily attestation, or sooner at the
 next human push (e.g. the review push of a bot commit). Trust-boundary decisions the structural
 gate cannot make (lineage of a carried `verified`, org ownership of a fetch

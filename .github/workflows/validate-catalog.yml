@@ -30,8 +30,9 @@ name: Validate catalog
 #      resolve, silently. Plain git/shell — no Python executes here (estate
 #      PHP-first CI law); the leg rides the schema job so it runs on schedule
 #      events too (review phlix-plugins-023).
-#   6. (push/same-repo PRs only — it executes repo PHP, like the pytest leg
-#      below) updater sim-output contract: run the --sim merge over the four
+#   6. (push/same-repo PRs only — it executes repo PHP; unlike the pytest leg
+#      below, it does not ride the nightly schedule) updater sim-output
+#      contract: run the --sim merge over the four
 #      scenario fixtures twice, require byte-identical outputs, and pass each
 #      output through both catalog validators (jq gate + jsonschema). See the
 #      updater-sim job at the foot of this file (S-registry-09).
@@ -41,8 +42,10 @@ name: Validate catalog
 #     remote refs visible here) does not burn the full validation fleet.
 #   - The pytest job executes REPO Python. On a fork PR, the merge ref is
 #     PR-authored code, so arbitrary attacker Python would run on our runners
-#     with the catalog checkout. pytest therefore runs on pushes and on SAME-REPO
-#     PRs only. Fork PRs still get the pure-data gates (schema job: ajv/jq
+#     with the catalog checkout. pytest therefore runs on pushes, on SAME-REPO
+#     PRs and on the nightly schedule only — a schedule run checks out master's
+#     own bytes, so the Python it executes is repo-authored exactly like a push
+#     event. Fork PRs still get the pure-data gates (schema job: ajv/jq
 #     validating PR bytes; pin-drift/manifest fetch pinned tarballs) — those read
 #     data, they do not execute it.
 #   - The data-driven jobs (pin-drift, manifest) take `needs: schema`, so a
@@ -70,10 +73,14 @@ on:
   # Bot pushes never re-trigger this workflow, so between human pushes the ajv /
   # pin-drift / manifest fleet would otherwise go dark while the scheduled
   # updater keeps rewriting the trust root on the 6-hour cadence. A daily cron
-  # re-validates the content release tags are cut from — the three data-trust
-  # legs (schema, pin-drift re-hash, blocking manifest gate) all run on schedule
-  # events; the pytest leg keeps its push/same-repo-PR guard (it executes repo
-  # Python; workflow content only changes on human pushes anyway). The schema job
+  # re-validates the content release tags are cut from — four legs run on
+  # schedule events: the three data-trust legs (schema, pin-drift re-hash,
+  # blocking manifest gate) AND the pytest suite (review plugins-006: the
+  # suite encodes the whole catalog law set and was going dark between human
+  # pushes while the updater rewrote the trust root every 6 hours; a schedule
+  # run checks out master's own bytes, so its repo Python stays inside the
+  # M-06 boundary). Only the updater-sim leg keeps its push/same-repo-PR
+  # guard. The schema job
   # additionally carries the schedule-side tag-currency disclosure (leg 5) — bot
   # pushes never re-trigger CI, so the nightly cron is the surface that notices a
   # lagging release tag. Off-peak
@@ -201,8 +208,11 @@ jobs:
     timeout-minutes: 10  # (M-PHLIX-PLUGINS-09)
     # Runs comprehensive pytest tests against the catalog structure.
     # This job EXECUTES repo Python — never PR-authored Python from forks
-    # (review phlix-plugins__seceng M-06): push events and same-repo PRs only.
-    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+    # (review phlix-plugins__seceng M-06): push events, same-repo PRs and the
+    # nightly schedule only (review plugins-006 — the schedule checks out
+    # master's own bytes, so the suite re-attests bot-era catalog content
+    # within a day instead of waiting for the next human push).
+    if: github.event_name == 'push' || github.event_name == 'schedule' || github.event.pull_request.head.repo.full_name == github.repository
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1

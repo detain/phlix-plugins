@@ -1621,18 +1621,24 @@ class TestWorkflowContract:
         ), f"schema job's ajv invocation drifted (or the step vanished): {flat!r}"
 
     def test_containment_guards_and_schema_needs_are_verbatim_pinned(self, validate_wf):
-        """(plugins-003) The pytest and updater-sim jobs EXECUTE repo-authored
-        code, so their fork-containment `if:` guards (validate-catalog.yml:205,
-        :488) are pinned whole-line byte-exactly, and so are the two
-        data-driven jobs' `needs: schema` edges (:252, :355 — M-06: never
-        fetch URLs minted from an unvalidated catalog): exactly two of each,
-        each owned by its job. Deleting or bending either guard, or dropping
+        """(plugins-003; schedule leg amended by plugins-006) The pytest and
+        updater-sim jobs EXECUTE repo-authored code, so their fork-containment
+        `if:` guards are pinned whole-line byte-exactly, and so are the two
+        data-driven jobs' `needs: schema` edges (M-06: never fetch URLs minted
+        from an unvalidated catalog): exactly one guard of each shape, each
+        owned by its job. Deleting or bending either guard, or dropping
         either edge, reddens the suite. Whole-line equality is what makes the
-        pin decoy-proof: the three comment mentions of `needs: schema` (:48,
-        :249, :353) can never EQUAL the bare key line, and 4-space indentation
-        is YAML job level — a step-level copy could not stand in for either
-        pin."""
-        guard_line = "    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository"
+        pin decoy-proof: the comment mentions of `needs: schema` can never
+        EQUAL the bare key line, and 4-space indentation is YAML job level —
+        a step-level copy could not stand in for either pin. The two guards
+        are pinned as DISTINCT shapes because plugins-006 moved them apart:
+        the pytest guard carries the schedule arm (a cron run checks out
+        master's own bytes, so the suite re-attests bot-era content nightly),
+        while updater-sim stays push/same-repo-PR only. Copying either guard
+        into the other job reddens here — the wrong shape simply is not
+        counted."""
+        sim_guard = "    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository"
+        pytest_guard = "    if: github.event_name == 'push' || github.event_name == 'schedule' || github.event.pull_request.head.repo.full_name == github.repository"
         needs_line = "    needs: schema"
         lines = validate_wf.splitlines()
         assert "jobs:" in lines, "validate-catalog.yml lost its jobs: key"
@@ -1648,20 +1654,67 @@ class TestWorkflowContract:
             assert owners, f"line {idx + 1} precedes every job key"
             return owners[-1]
 
-        guards = [i for i, ln in enumerate(lines) if ln == guard_line]
+        sim_guards = [i for i, ln in enumerate(lines) if ln == sim_guard]
+        pytest_guards = [i for i, ln in enumerate(lines) if ln == pytest_guard]
         needs = [i for i, ln in enumerate(lines) if ln == needs_line]
-        assert len(guards) == 2, (
-            "expected both containment guards (:205 pytest, :488 updater-sim); "
-            f"found {len(guards)}"
+        assert len(pytest_guards) == 1, (
+            "expected exactly one schedule-bearing containment guard "
+            f"(the pytest job's); found {len(pytest_guards)}"
+        )
+        assert len(sim_guards) == 1, (
+            "expected exactly one push/same-repo-PR-only containment guard "
+            "(the updater-sim job's — it does NOT ride the nightly schedule); "
+            f"found {len(sim_guards)}"
         )
         assert len(needs) == 2, (
-            "expected both `needs: schema` edges (:252 pin-drift, :355 manifest); "
+            "expected both `needs: schema` edges (pin-drift, manifest); "
             f"found {len(needs)}"
         )
-        assert [owning_job(i) for i in guards] == ["pytest", "updater-sim"], \
-            "a containment guard left its job (moved, or decoyed elsewhere)"
+        assert owning_job(pytest_guards[0]) == "pytest", \
+            "the schedule-bearing guard left the pytest job (moved, or decoyed elsewhere)"
+        assert owning_job(sim_guards[0]) == "updater-sim", \
+            "the schedule-free guard left the updater-sim job (moved, or decoyed elsewhere)"
         assert [owning_job(i) for i in needs] == ["pin-drift", "manifest"], \
             "a needs: schema edge left its job (moved, or decoyed elsewhere)"
+
+    def test_pytest_job_rides_the_nightly_schedule(self, validate_wf, repo_root):
+        """(plugins-006) The suite encodes the whole catalog law set — the
+        README mirror tripwire included — and the updater's GITHUB_TOKEN pushes
+        never re-trigger CI, so between human pushes the suite went dark
+        exactly while the trust root was being rewritten on the 6-hour
+        cadence. The pytest job's guard must therefore admit schedule events:
+        a schedule run checks out master's own bytes, so the repo Python it
+        executes stays inside the M-06 fork boundary. Pin the wiring: exactly
+        ONE schedule arm in the file, sitting at job level inside the pytest
+        job's guard (no other job may grow one — the data-trust legs stay
+        ungarded and updater-sim keeps its push/same-repo-PR guard), and the
+        schedule trigger itself must still be declared, or there is nothing
+        for the arm to match."""
+        schedule_arm = "github.event_name == 'schedule'"
+        lines = validate_wf.splitlines()
+        armed = [ln for ln in lines if schedule_arm in ln]
+        assert len(armed) == 1, (
+            f"exactly one line may carry the schedule arm; found {len(armed)}"
+        )
+        guard_line, = armed
+        assert guard_line.startswith("    if: "), \
+            "the schedule arm must sit in a job-level `if:` guard " \
+            "(4-space YAML job indent — a step-level copy could not stand in)"
+        pytest_slice = validate_wf[validate_wf.index("\n  pytest:"):
+                                   validate_wf.index("\n  pin-drift:")]
+        assert guard_line in pytest_slice.splitlines(), \
+            "the schedule-bearing guard is not the pytest job's"
+        m = re.search(r"\n {2}schedule:\n(?:.*\n)*? {4}- cron: '([^']+)'", validate_wf)
+        assert m, "the suite cannot attest on schedule: workflow lost its schedule trigger"
+        # The README must state exactly which legs attest nightly — the same
+        # claim this guard now implements (acceptance plugins-006).
+        normalized = " ".join((repo_root / "README.md").read_text().split())
+        assert "**and the pytest suite** run on every HUMAN push and PR **and on a daily schedule**" in normalized, \
+            "README no longer states that the pytest suite attests on the nightly schedule"
+        assert "Only the updater-sim leg" in normalized and "**not on schedule**" in normalized, \
+            "README must name exactly the one leg that stays off the schedule"
+        assert "the suite rides `validate-catalog.yml`'s daily schedule" in normalized, \
+            "the tripwire bullet must disclose that README drift reaches a red gate nightly"
 
     def test_pytest_job_asserts_jq_and_git_binaries(self, validate_wf):
         """(plugins-005) Seventeen python legs self-skip when jq/git are absent
