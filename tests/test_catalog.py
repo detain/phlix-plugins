@@ -1589,6 +1589,13 @@ class TestWorkflowContract:
         schema_slice = validate_wf[validate_wf.index("\n  schema:\n"):
                                    validate_wf.index("\n  pytest:")]
         assert marker in schema_slice, "ajv step left the schema job"
+        # (r2 hardening) Containment alone is slice-boundary loose: a job keyed
+        # between `schema:` and `pytest:` widens the slice, so the step could
+        # ride in that interposed job and still read as "in the schema job".
+        # `schema:` must be the only two-space job key the slice holds.
+        interposed = re.findall(r"^  (\w[\w-]*):$", schema_slice, re.M)
+        assert interposed == ["schema"], \
+            f"job interposed between schema and pytest: {interposed}"
         i = schema_slice.index(marker) + len(marker)
         nxt = schema_slice.find("\n      - name: ", i)
         end = nxt if nxt != -1 else len(schema_slice)
