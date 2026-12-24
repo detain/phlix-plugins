@@ -144,14 +144,77 @@ Per-**entry** fields (each object in `plugins`):
 | `channel` | no | Release-channel marker: `"dev"` on dev entries, `"release"` on semver entries. **Optional** — the channel is fully implied by `version` (the literal `"dev"` is the dev channel; a semver is the release channel), and where `channel` is present it **must agree** with that implication (an `if`/`then`/`else` arm in `plugins.schema.json` carries the law; `scripts/catalog-gate.jq` mirrors it, and the gate additionally refuses two rows under one name deriving the same channel). The explicit marking exists so consumers can resolve a name's two rows BY CHANNEL instead of relying on sort position: a first-match-by-name lookup lands on the release twin, and the dev entry never delivers. All carried dev entries in the shipped catalog migrated to carry `"dev"`; fresh updater entries omit the key (the implied form stays valid). **Catalog metadata only:** the current server never parses this field. |
 | `minServerVersion` | yes | Minimum Phlix server version the plugin declares (from its `phlix_min_server_version` at the pinned `ref`) — **required**: an entry whose plugin cannot declare it predates the install contract and does not belong in the official catalog (a relaxed fork edits its own schema copy — that is the escape hatch). **Catalog metadata only:** the current server does not include this field in its catalog wire shape and does not pre-gate the admin UI with it — it enforces compatibility at install time, after download, from the plugin's own manifest (`PluginLoader::satisfiesServerVersion`). |
 | `maxServerVersion` | no | Maximum Phlix server version supported (exclusive upper bound). Same metadata-only status as `minServerVersion`. |
-| `verified` | no | Catalog maintainer's **attestation**: whether a human reviewed this entry. **The current server does not read this boolean** — the default-deny install gate is the *pin itself*: the server verifies downloads against `ref` + `artifactSha256` (it recomputes the wire `verified` from pin presence, `CatalogEntry::verified()`, and refuses only an incomplete pin; operator override `PHLIX_PLUGINS_ALLOW_UNVERIFIED=1`). That is why dev-channel entries — always `false` — are still installable: they carry complete fresh pins. Auto-discovered entries start `false`. The updater RESETS a carried `true` to `false` as a re-attestation event whenever an auto pin move is not a fast-forward of the previously pinned commit, a tag is recreated (same version, different commit), or the roll-forward moves the pinned version farther than the carry cap of `VERIFY_CARRY_MAX_STEPS` (3) release steps from the attested one — an attestation too old to bound is never silently inherited. |
-| `deprecated` | no | Whether the catalog maintainer marks this entry deprecated. **Catalog metadata only:** the current server does not parse this field — it neither warns operators nor changes installability; author-side vocabulary reserved for a future server-side deprecation surface. |
-| `yanked` | no | Whether this version has been withdrawn by the catalog maintainer. **Catalog metadata only:** the current server does not parse this field and does not hide entries from the listing — same reserved-vocabulary status as `deprecated`. |
-| `deprecationMessage` | no | Human-readable message intended for deprecated/yanked entries. **Catalog metadata only:** no current server or admin-UI surface reads it (see the `deprecated` / `yanked` rows). |
-| `retired` | no | Tombstone marker for an owner-retired identity. **Vocabulary only — the official catalog carries NO entry with this field:** retirement is enforced as data (admission allowlist `.retired` is the ledger; `update-checksums` prunes the rows; `scripts/catalog-gate.jq`'s `RETIRED_NAMES` arm refuses presence, hand-re-adds included), so a `retired: true` row never ships in `plugins.json`; the keyword exists for forked/transitional catalogs that mark retirement in place. **Catalog metadata only:** the current server does not parse this field. |
-| `summary` / `description` | no | Short / long description. |
+| `verified` | no | Catalog maintainer's **attestation** that a human reviewed this entry — **the current server does not read this boolean**: the install gate is the `ref` + `artifactSha256` pin (reset classes, the operator override env and the full law: [Trust fields](#trust-fields)). |
+| `deprecated` | no | Whether the catalog maintainer marks this entry deprecated — **Catalog metadata only:** the current server does not parse it, so it changes nothing at install time (see [Trust fields](#trust-fields)). |
+| `yanked` | no | Whether this version has been withdrawn by the catalog maintainer — **Catalog metadata only:** the current server does not parse it and does not hide entries from the listing, so today it blocks nothing (see [Trust fields](#trust-fields)). |
+| `deprecationMessage` | no | Human-readable message intended for deprecated/yanked entries — **Catalog metadata only:** no current server or admin-UI surface reads it (see [Trust fields](#trust-fields)). |
+| `retired` | no | Tombstone marker for an owner-retired identity — **vocabulary only:** the official catalog ships no such row, because retirement is enforced as data, per-**name**, in the admission-allowlist ledger (see [Trust fields](#trust-fields)). |
+| `summary` / `description` | no | Short / long description — **optional per schema but suite-pinned required for release entries** (a blank summary is a permanently blank catalog card and reddens `test_release_entries_have_summary`; dev rows are exempt), and a first release mints its summary from the tagged `plugin.json` when the catalog has nothing curated to carry — curated text always wins, and a manifest value that is not a sane single line (blank, over 240 characters, or multi-line) is dropped whole, never truncated. |
 | `author` | no | Catalog-declared author/owner. |
 | `tags` | no | Bounded tags (lowercase-alnum `[._-]` charset, each tag at most 50 characters total, max 20 per entry — both bounds are the schema's, and a test re-derives them from [`plugins.schema.json`](plugins.schema.json), so this row reddens if the schema moves and README drifts); the updater unions repo topics (minus a dynamic majority-family denylist **and** an owner-curated static floor such as `media-server`/`plex`/`composer-package`) with curated tags (minus the static floor only). |
+
+### Trust fields
+
+Five entry fields speak about trust — `verified`, `deprecated`, `yanked`,
+`deprecationMessage` and `retired` — and the field-table rows above carry only a
+one-sentence definition of each. The law lives here.
+
+**None of the five reaches enforcement today.** The server's `CatalogEntry`
+parses eleven fields and drops all five, so the install gate is the **pin
+itself**: the server verifies downloads against `ref` + `artifactSha256`,
+recomputes the wire `verified` from pin presence (`CatalogEntry::verified()`) and
+refuses only an incomplete pin — the operator override for that refusal is
+`PHLIX_PLUGINS_ALLOW_UNVERIFIED=1`, and it is a server-side env on the operator's
+box, not a catalog field. That is why dev-channel entries — always
+`verified: false` — are still installable: they carry complete fresh pins.
+
+**`verified` — the attestation, and what resets it.** Auto-discovered entries
+start `false`; a human catalog maintainer's review flips it to `true`. The
+updater RESETS a carried `true` to `false` as a re-attestation event whenever an
+auto pin move is not a fast-forward of the previously pinned commit, a tag is
+recreated (same version, different commit), or the roll-forward moves the pinned
+version farther than the carry cap of `VERIFY_CARRY_MAX_STEPS` (3) release steps
+from the attested one — an attestation too old to bound is never silently
+inherited. A dev attestation can never launder trust onto a release row.
+
+**`retired` — per-NAME, and enforced as data, not as a field.** The only
+registry-side stop that works today is `.retired` in
+[`scripts/admission-allowlist.json`](scripts/admission-allowlist.json) (the
+retirement ledger — SSOT): the updater **skips** the name's discovery and
+**prunes** any rows it still holds on every run, and
+[`scripts/catalog-gate.jq`](scripts/catalog-gate.jq)'s `RETIRED_NAMES` arm
+refuses any re-add, hand-re-adds included. So a `retired: true` row never ships
+in `plugins.json` (the schema keyword exists for forked/transitional catalogs
+that mark retirement in place), and the stop it buys is **whole-name**: it nukes
+every entry of that plugin, release and dev alike.
+
+**Blocking one released version — what an operator can do TODAY.** There is no
+per-version kill-switch: `deprecated` / `yanked` are exactly that vocabulary, but
+the server parses neither, so withdrawing one bad release has two options, and
+neither is clean:
+
+- **Retire the name** — add it to `.retired` in the admission allowlist (a human
+  commit; the next updater run prunes both its rows and the gate refuses any
+  re-add). This blocks the bad version, but it also blocks every other version
+  of that plugin, including the good ones, and it cannot be scoped narrower.
+- **Wait for the author's re-tag** — ask the plugin's author to cut the next
+  semver tag; the 6-hourly updater re-pins the release entry forward and the
+  stale-version cleanup removes the withdrawn row. This is the proportional
+  answer, and it is not under the registry's control — the pin moves only when
+  the author moves.
+
+Deleting the row from `plugins.json` is not an option: the next updater run
+re-mints it while the repo's topic and its admission-allowlist entry both hold.
+And remember the whole catalog resolves at a pinned release tag
+([Publishing a catalog release](#publishing-a-catalog-release-what-servers-actually-read)),
+so even a landed revocation reaches installs only after the next tag and server
+pin move.
+
+**Tracked follow-up.** Turning `deprecated` / `yanked` into controls is a
+**server-side parse** of those fields in phlix-server's `CatalogEntry` (and a
+wire/UI surface for `deprecationMessage`) — the deferral this section discloses
+rather than papers over. Until that lands, the honest reading of all five fields
+is: vocabulary for humans and forks, controls for nothing.
 
 **Manifest-side note (`signature`) — recorded triage.** The `signature` key in each
 plugin's own `plugin.json` — the manifest `validate-catalog.yml`'s blocking manifest job checks
@@ -159,10 +222,11 @@ against the phlix-shared contract — is optional in the
 phlix-shared manifest contract: either a `sha256:<64-hex>` string or `null`, never in the required
 set, and the server's `SignatureVerifier` treats a missing key and a `null` value identically
 (accepted as unsigned, with a warning log). The official cohort's manifest shape is split at the
-pins this catalog carries (re-counted 2026-11-12 across all 21 names, release and dev refs alike —
-each name's two refs agree): seventeen names carry `"signature": null` — `phlix-plugin-anidb`,
+pins this catalog carries (re-counted 2026-12-23 across all 20 names — 40 entries,
+release and dev refs alike — each name's two refs agree): sixteen names carry `"signature": null` —
+`phlix-plugin-anidb`,
 `phlix-plugin-myanimelist`, `phlix-plugin-omdb`, `phlix-plugin-opensubtitles`,
-`phlix-plugin-example` (the copy-me template new plugins start from) and all twelve `ui-theme`
+`phlix-plugin-example` (the copy-me template new plugins start from) and all eleven `ui-theme`
 plugins — while four carry no key at all (`phlix-plugin-trakt`, `phlix-plugin-lastfm`,
 `phlix-plugin-anilist`, `phlix-plugin-musicbrainz`). Both shapes validate
 and install identically, so this is cosmetic drift, not a defect — recorded here as **deliberately
@@ -262,8 +326,9 @@ different actor:
   sha256 of the codeload `archive/<ref>.tar.gz` bytes), plus a `dev` entry pinned
   to the default-branch HEAD (`version` literal `"dev"`, always
   `verified: false`). Release entries whose version no longer matches the latest
-  tag are removed (stale-version cleanup); repo tags sync into `tags` minus a
-  dynamic majority-family denylist and the owner-curated static floor.
+  tag are removed (stale-version cleanup); repo tags sync into `tags` on **both**
+  the release and dev entries, minus a dynamic majority-family denylist and the
+  owner-curated static floor.
 - **Curated fields survive roll-forwards:** `title` (three tiers: the entry's
   own non-empty title > a curated title carried from a same-name sibling entry,
   release entries preferred > derived from the repo name), `summary`
@@ -515,6 +580,17 @@ A `manifest_<name>.json` fixture (the plugin's `plugin.json` at the ref) makes
 the run behave like production for the title/type/version/minServerVersion
 paths; without one, the merge SKIPs the repo at the manifest gate, which is
 itself a useful thing to see locally.
+
+## Want your plugin listed?
+
+Six lines, in order — the machinery behind each is documented above:
+
+1. Publish the repo with the **`phlix-plugin` topic** — discovery is a topic search, so an untopiced repo is invisible to the catalog.
+2. Tag a **semver release** (`v1.2.3`): the release entry's version, `ref` and pin all come from that tag, never from a branch.
+3. Ship a `plugin.json` **at the tag** that satisfies the phlix-shared manifest contract — [`schemas/manifest.schema.json`](https://github.com/detain/phlix-shared/blob/master/schemas/manifest.schema.json) — the same schema the blocking CI manifest job and the server's installer check.
+4. In that manifest, set `name` **equal to the repo name**, a `type` the catalog enum can represent, and a semver `phlix_min_server_version`; a tag whose manifest fails this contract is kept as a dev entry only.
+5. Wait for the **admission PR**: discovery opens one per unlisted name (`admission-pending/<name>`, adding the name to the allowlist's `.pending` list), and a maintainer moves it into `.admit` — topic alone never puts bytes in `plugins.json`.
+6. The next updater run mints your pins at **`verified: false`** (default-deny start state); a human catalog maintainer's review is what turns that column to `true`.
 
 ## Add your own
 
