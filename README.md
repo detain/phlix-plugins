@@ -312,8 +312,19 @@ they describe the same commit:
 # 1. resolve the new commit sha
 ref=$(git ls-remote https://github.com/detain/phlix-plugin-<x> HEAD | cut -f1)
 
-# 2. recompute the tarball digest for THAT commit
-sha=$(curl -sL https://github.com/detain/phlix-plugin-<x>/archive/$ref.tar.gz | sha256sum | cut -d' ' -f1)
+# 2. recompute the tarball digest for THAT commit — CI-faithful legs, the same
+#    idiom as the pin-drift job: download to a temp file with curl's OWN exit
+#    deciding (-f fails on HTTP errors, --retry 3 rides out CDN hiccups,
+#    --max-time bounds the fetch), prove the bytes are an intact gzip stream,
+#    and only then hash the FILE. Never pipe the download into the hasher: a
+#    pipeline reports the hasher's exit, so a failed fetch hashes the EMPTY
+#    stream and mints a confident-but-fake digest (review CAT-3).
+t=$(mktemp)
+curl -fL --retry 3 --max-time 120 -o "$t" \
+  "https://github.com/detain/phlix-plugin-<x>/archive/$ref.tar.gz" \
+  && gzip -t "$t" \
+  && sha=$(sha256sum "$t" | cut -d' ' -f1)
+rm -f "$t"
 
 # 3. read the plugin's semver at that ref (from its plugin.json) and update
 #    "ref", "artifactSha256" and "version" together in plugins.json
@@ -402,7 +413,7 @@ lintable, diffable, and testable as a file; `update-checksums.yml` is now a
 thin caller). It is fully runnable **off** GitHub Actions: live CI invokes it
 with no arguments and env-only configuration, and the same environment seams
 drive it against fixtures — plus a first-class `--sim` mode that bundles the
-fixture staging (documented below). Five `PHLIX_*` simulation seams steer the
+fixture staging (documented below). Six `PHLIX_*` simulation seams steer the
 script, alongside `GITHUB_WORKSPACE` (not a sim seam — the Actions variable
 naming where the rewrite and the `pending-admissions.json` queue artifact are
 **written**; `GITHUB_OUTPUT` / `GITHUB_STEP_SUMMARY` are optional and
@@ -415,6 +426,7 @@ simply skipped when unset):
 | `PHLIX_STATE_DIR` | where the Phase B state files AND the pristine `plugins.json` are read from (default `/tmp` — exactly what CI uses) |
 | `PHLIX_PHASE_B_ONLY` | any non-empty value — stop after Phase B, so Phase C merges can be re-run against the same captured state |
 | `PHLIX_ADMISSION_ALLOWLIST` | path to a fixture admission-allowlist JSON (`admit` / `pending` / `retired` arrays) — overrides the `scripts/admission-allowlist.json` a CI run loads from the checkout; names outside `.admit` are never merged, unlisted ones queue into the pending artifact instead. A missing file, unparseable JSON, or malformed list shape aborts the run fail-closed — the admission gate never silently opens |
+| `PHLIX_SIM_LINEAGE_JSON` | JSON object mapping `'<name> <oldRef> <newRef>'` to a gh-compare status (`ahead` / `identical` / `diverged` / `behind` / `unknown`) — feeds the `releaseLineageOk` trust gate without a live `gh` call. An unlisted pair decodes to `unknown`, the fail-closed answer, exactly like a gh error in live mode. CI never sets it; `--sim` sets it only when the fixture carries a `lineage` map |
 | `GITHUB_WORKSPACE` | not a sim seam: the directory the rewritten `plugins.json` is **written** to (unset or blank → `.`, the current directory). In sim always point it at the scratch dir — run from the repo root without it, a changed run rewrites the checkout's `plugins.json` |
 
 ```bash
@@ -472,17 +484,32 @@ like a gh error in live mode), captures the log (`--log`, default
 write-back only fires on changes). Sim-usage failures exit **2**, never
 status 1 — status 1 is reserved for the enumerated live robustness classes.
 
-Committed fixtures live in `tests/fixtures/updater/` (carry-verified,
-carry-cap: a 4-step / N+1 roll-forward over `VERIFY_CARRY_MAX_STEPS` resets
-`verified` despite fast-forward lineage (`carry_cap.json`), lineage
-ahead/missing/identical/diverged, same-version recreated-tag reset,
-stale removal, dev-never-verified); the pytest harness that drives them is
-`TestUpdaterSimFixtures` in `tests/test_catalog.py` — except `carry_cap.json`,
-which pytest does NOT drive: the carry-cap fixture is executed solely by its
-self-verifying seam,
-`php scripts/update-checksums.php --fixture-test carry_cap`, which runs it through a
-child `--sim` invocation and asserts every carry/reset outcome exactly
-(exit 2 on any divergence, mirroring the sim-usage class).
+Committed fixtures live in `tests/fixtures/updater/`. Each maps to one law
+and its attesting leg:
+
+| Fixture | Law exercised (as behavior, not strings) | Attesting leg |
+|---|---|---|
+| `author_carry.json` | the manifest is the author authority; `detain` is only the fallback where it cannot speak; junk authors are dropped whole, never truncated; a stationary upsert converges onto the manifest value | pytest `test_updater_fixture_author_carry` **and** the script's own `--fixture-test author_carry` seam |
+| `carry_cap.json` | the carry-age cap: an N+1-step roll-forward over `VERIFY_CARRY_MAX_STEPS` (3) resets `verified` despite fast-forward lineage; exactly-at-cap carries; a backwards move and a non-semver pin fail closed on unbounded age | the script's self-verifying seam `php scripts/update-checksums.php --fixture-test carry_cap` ONLY — pytest deliberately does NOT drive this fixture; the seam runs a child `--sim` and asserts every carry/reset outcome exactly (exit 2 on any divergence, mirroring the sim-usage class) |
+| `carry_dev_launder.json` | a dev attestation can never launder trust onto a release row: the carry fallback excludes dev entries | pytest `test_updater_fixture_carry_dev_launder` |
+| `carry_verified.json` | a clean semver roll-forward over mapped `ahead` lineage carries `verified` (and the hand-authored summary) with no TRUST line at all | pytest `test_updater_fixture_carry_verified` |
+| `dev_churn.json` | the dev refresh re-pins to HEAD — whose manifest is the author authority — while the stationary release row stays put | pytest `test_updater_sim_output_scenario_shapes` |
+| `dev_reset.json` | the dev channel never carries trust: a poisoned baseline `dev` row with `verified: true` is forced back to `false` | pytest `test_updater_fixture_dev_entry_never_verified` |
+| `lifecycle_carry.json` | `deprecated` / `yanked` / `deprecationMessage` are author curation — carried through roll-forward and dev refresh, never re-decided by automation; fresh entries land unflagged | pytest `TestLifecycleCarry` |
+| `new_name.json` | a fresh plugin mints as a release+dev pair at the new pins | pytest `test_updater_sim_output_scenario_shapes` |
+| `reattested_verified.json` | recreated-tag status discrimination is exact-string: `identical` accepts, anything else — here `diverged` — resets with the full law sentence | pytest `test_updater_fixture_reattested_verified_identical_vs_diverged` |
+| `release_lineage_ok.json` | the lineage gate fires on a moved roll-forward pin: a mapped `ahead` carries trust; an unlisted pair fails closed to `unknown` and resets | pytest `test_updater_fixture_release_lineage_ahead_and_missing` |
+| `roll_forward.json` | roll-forward is a move, not an append: `version` / `ref` / `artifactSha256` follow the latest tag and curated fields ride along | pytest `test_updater_sim_output_scenario_shapes` |
+| `same_version_non_lineage.json` | a non-descendant retag HOLDS the pin and the whole install contract (a refused manifest rewrites no byte); a descendant retag moves the pin; an empty old ref re-mints instead of being held blank | pytest `test_updater_fixture_same_version_non_lineage_holds_the_pin` |
+| `same_version_trust_reset.json` | a recreated tag (same version, new commit) with the lineage seam unavailable is the plain semver-immutability trust event — reset, with no fabricated hold | pytest `test_updater_fixture_same_version_repin_resets_trust` |
+| `stale_remove.json` | stale-version cleanup: every release row neither dev nor at the latest tag version is removed, each with its own REMOVE line | pytest `test_updater_fixture_stale_releases_are_removed` |
+
+On top of those per-fixture legs, EVERY fixture rides the CI `updater-sim`
+loop in `validate-catalog.yml` for the output contract — idempotent
+double-run byte identity, schema conformance, the blocking jq gate, and
+canonical entry key order — and `test_updater_sim_loop_is_zero_drop` pins
+the loop list, the `SIM_CONTRACT_FIXTURES` mirror and the fixture directory
+against each other, so no committed fixture can join the fleet unattested.
 
 A `manifest_<name>.json` fixture (the plugin's `plugin.json` at the ref) makes
 the run behave like production for the title/type/version/minServerVersion

@@ -1978,6 +1978,39 @@ class TestWorkflowContract:
         for var in ("PHLIX_STATE_DIR", "PHLIX_SKIP_FETCH", "PHLIX_PHASE_B_ONLY", "PHLIX_DISCOVERY_JSON"):
             assert var in readme, f"README lost the sim-var doc for {var}"
 
+    def test_readme_seam_table_matches_the_updater_env_sites(self, repo_root, updater_php):
+        """(plugins-017/-036/-037 — S-plugins-027) The README's simulation seam
+        table is a machine-derived view of the updater's own env READ sites:
+        every PHLIX_* name the script pulls through envOr()/getenv() must have
+        a table row, and every PHLIX_* table row must be read by the script —
+        same pin-the-mirror doctrine as TestReadmeTableMirrorCatalog. A new
+        seam (like PHLIX_SIM_LINEAGE_JSON) or a retired one reddens here
+        instead of silently de-syncing the operator-facing doc; the prose
+        count word ('Six `PHLIX_*` simulation seams') must track the rows."""
+        readme = (repo_root / "README.md").read_text()
+        read_sites = set(re.findall(r"(?:envOr|getenv)\('(PHLIX_[A-Z_]+)'", updater_php))
+        table_rows = set(re.findall(r"^\| `(PHLIX_[A-Z_]+)` \|", readme, re.M))
+        assert read_sites, (
+            "the updater reads no PHLIX_* env sites — did the seams move off "
+            "envOr()/getenv()? reconcile this mirror with the new call shape"
+        )
+        assert table_rows, "README lost the PHLIX_* simulation-seam table rows"
+        undocumented = sorted(read_sites - table_rows)
+        unbacked = sorted(table_rows - read_sites)
+        assert not undocumented and not unbacked, (
+            "README seam table drifted from the updater's env call sites — "
+            f"seams read but undocumented: {undocumented}; "
+            f"documented but never read: {unbacked}"
+        )
+        m = re.search(r"(\w+) `PHLIX_\*` simulation seams", readme)
+        assert m, "README lost its '<N> `PHLIX_*` simulation seams' count sentence"
+        words = {"Three": 3, "Four": 4, "Five": 5, "Six": 6, "Seven": 7, "Eight": 8}
+        assert words.get(m.group(1)) == len(table_rows), (
+            f"README prose says '{m.group(1)}' PHLIX_* simulation seams but "
+            f"the seam table carries {len(table_rows)} rows — rotate the "
+            "count word with the table"
+        )
+
     def test_updater_pristine_read_honors_the_state_dir(self, updater_php):
         """(M-PHLIX-PLUGINS-05) the sim seam must be COMPLETE: Phase C read the
         pristine catalog from a hardcoded /tmp path, so PHLIX_STATE_DIR alone
@@ -2106,6 +2139,25 @@ class TestWorkflowContract:
         readme = (repo_root / "README.md").read_text()
         assert "api.github.com/repos/<owner>/<repo>/tarball" in readme
         assert "**different bytes**" in readme
+
+    def test_readme_repin_recipe_is_ci_faithful(self, repo_root):
+        """(plugins-017 — S-plugins-027) The manual re-pin recipe's step 2 is
+        the CI-faithful fetch idiom: download to a temp file with curl's own
+        exit deciding (`-fL --retry 3`), prove the bytes are an intact gzip
+        stream (`gzip -t`), and only then hash the FILE. The bare
+        `curl … | sha256sum` pipeline that reports the hasher's exit — so a
+        failed or truncated download mints a confident-but-fake digest
+        (review CAT-3, the incident that poisoned every pin once) — must
+        never come back: no `| sha256sum` remains anywhere in the README."""
+        readme = (repo_root / "README.md").read_text()
+        assert "curl -fL --retry 3" in readme, "re-pin step 2 lost the retrying -f fetch"
+        assert '-o "$t"' in readme, "re-pin step 2 lost the fetch-to-temp-file form"
+        assert 'gzip -t "$t"' in readme, "re-pin step 2 lost the gzip stream-integrity leg"
+        assert 'sha256sum "$t"' in readme, "re-pin step 2 lost the hash-the-file leg"
+        assert "| sha256sum" not in readme, (
+            "a bare curl|sha256sum pipeline is back — a failed download would "
+            "hash the empty stream and re-mint poisoned pins (review CAT-3)"
+        )
 
     def test_readme_format_example_uses_synthetic_pins(self, repo_root, plugins):
         """(PG-123 — review plugins-catalog__docmaint #7[i]) The illustrative entry
