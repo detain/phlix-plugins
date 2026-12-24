@@ -1,0 +1,84 @@
+{
+  "comment": "phlix-plugins-011 (S-plugins-009) same-version lineage law. phlix-plugin-simnonlin's newest tag is STILL version 1.0.0 but the tag object was recreated onto a DIFFERENT commit (ref c->e), and the lineage map says that new commit is NOT a descendant of the pinned one ('diverged' — a force-pushed retag onto bytes that never followed the pinned commit). The (name,version) key matches an existing verified entry, so the UPSERT trust arm fires. Unlike the descendant retag in same_version_trust_reset.json, the pin is NOT silently re-minted to unlineaged bytes: it is HELD at the pinned ref/sha, verified resets to false with the non-descendant TRUST line, and the event surfaces as a 'yanked-review ::warning::' for a human. The version stays 1.0.0 (single release row, no stale-removal). Red at the parent: the old same-version branch hardcoded reattestedVerified(true,true,true,true) with no lineage check, so it moved the pin to e/f and emitted no yanked-review line.",
+  "plugins": {
+    "schemaVersion": 2,
+    "name": "Phlix Plugin Catalog",
+    "description": "Fixture baseline catalog",
+    "homepage": "https://github.com/detain/phlix-plugins",
+    "plugins": [
+      {
+        "name": "phlix-plugin-simnonlin",
+        "title": "Sim Simnonlin",
+        "type": "metadata-provider",
+        "repo": "https://github.com/detain/phlix-plugin-simnonlin",
+        "ref": "cccccccccccccccccccccccccccccccccccccccc",
+        "artifactSha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "version": "1.0.0",
+        "minServerVersion": "1.0.0",
+        "verified": true,
+        "deprecated": false,
+        "yanked": false,
+        "author": "detain",
+        "tags": [
+          "sim"
+        ]
+      },
+      {
+        "name": "phlix-plugin-simnonlin",
+        "title": "Sim Simnonlin",
+        "type": "metadata-provider",
+        "repo": "https://github.com/detain/phlix-plugin-simnonlin",
+        "ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "artifactSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "version": "dev",
+        "minServerVersion": "1.0.0",
+        "verified": false,
+        "deprecated": false,
+        "yanked": false,
+        "author": "detain",
+        "tags": [
+          "sim"
+        ]
+      }
+    ]
+  },
+  "discovery": [
+    "phlix-plugin-simnonlin"
+  ],
+  "allowlist": {
+    "admit": [
+      "phlix-plugin-simnonlin"
+    ],
+    "pending": [],
+    "retired": []
+  },
+  "lineage": {
+    "phlix-plugin-simnonlin cccccccccccccccccccccccccccccccccccccccc eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee": "diverged"
+  },
+  "state": {
+    "phlix-plugin-simnonlin": {
+      "ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "manifest": {
+        "name": "phlix-plugin-simnonlin",
+        "type": "metadata-provider",
+        "version": "9.9.9",
+        "phlix_min_server_version": "1.0.0"
+      },
+      "topics": [
+        "sim"
+      ],
+      "tagged": {
+        "ref": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "name": "v1.0.0",
+        "manifest": {
+          "name": "phlix-plugin-simnonlin",
+          "type": "metadata-provider",
+          "version": "1.0.0",
+          "phlix_min_server_version": "1.0.0"
+        }
+      }
+    }
+  }
+}

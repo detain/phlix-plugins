@@ -4784,10 +4784,14 @@ class TestUpdaterSimFixtures:
         assert "TRUST phlix-plugin-simlinidentical" not in log
 
     def test_updater_fixture_same_version_repin_resets_trust(self, repo_root, tmp_path):
-        """The UPSERT arm: a recreated tag whose version is unchanged (the
-        catalog entry for 1.0.0 already exists, the tag ref moved) resets
-        verified — lineage is NOT consulted for a semver immutability event —
-        and the row is NOT duplicated or removed."""
+        """The UPSERT arm, descendant/no-seam case: a recreated tag whose version
+        is unchanged (the catalog entry for 1.0.0 already exists, the tag ref
+        moved) resets verified and MOVES the pin. This fixture carries no
+        lineage map and runs in skip-fetch mode, so the lineage seam is
+        unavailable and the reset is the plain semver-immutability event —
+        the row is NOT duplicated or removed. (When lineage IS available and
+        answers non-descendant, the sibling same_version_non_lineage test pins
+        that the pin is HELD instead of re-minted — phlix-plugins-011.)"""
         catalog, log = self._run_sim(repo_root, "same_version_trust_reset", tmp_path)
         rows = self._entries(catalog, "phlix-plugin-simrepin")
         releases = self._releases(rows)
@@ -4799,6 +4803,42 @@ class TestUpdaterSimFixtures:
         assert ("TRUST phlix-plugin-simrepin@1.0.0: tag recreated — same version, "
                 "different commit (semver immutability trust event) — "
                 "verified reset to false for re-attestation") in log
+        # The seam-unavailable case must NOT fabricate a hold: no yanked-review
+        # line, no non-descendant sentence.
+        assert "yanked-review" not in log
+        assert "not a descendant" not in log
+
+    def test_updater_fixture_same_version_non_lineage_holds_the_pin(self, repo_root, tmp_path):
+        """phlix-plugins-011 (S-plugins-009): the same-version branch now
+        consumes releaseLineageOk through the same compare-API seam roll-forward
+        uses. A recreated tag whose new commit is NOT a descendant of the pinned
+        one (the lineage map answers 'diverged') must NOT silently re-mint the
+        published version's install target to unlineaged bytes: the pin is HELD
+        at its lineaged ref/sha, verified resets to false with the non-descendant
+        TRUST sentence, and the event surfaces as a yanked-review ::warning::.
+        Red at the parent: the old branch hardcoded reattestedVerified(true,
+        true,true,true) with no lineage check, so it moved the pin to e/f and
+        emitted neither the hold nor the warning."""
+        catalog, log = self._run_sim(repo_root, "same_version_non_lineage", tmp_path)
+        rows = self._entries(catalog, "phlix-plugin-simnonlin")
+        releases = self._releases(rows)
+        assert [e["version"] for e in releases] == ["1.0.0"], releases
+        entry = releases[0]
+        # The pin is HELD at the pre-retag bytes, not re-minted to the retag.
+        assert entry["ref"] == "c" * 40, "non-descendant retag must not move the pin"
+        assert entry["artifactSha256"] == "d" * 64, "non-descendant retag must not re-mint the digest"
+        assert entry["verified"] is False
+        # A human hears about it: the yanked-review warning names the hold.
+        assert ("yanked-review ::warning::phlix-plugin-simnonlin@1.0.0: recreated "
+                "tag is not a descendant of the pinned commit") in log
+        assert "pin HELD at cccccccccccc..." in log
+        # The TRUST line carries the non-descendant sentence, not the plain
+        # immutability one, and the immutability-only phrasing is absent here.
+        assert ("TRUST phlix-plugin-simnonlin@1.0.0: tag recreated — same version, "
+                "different commit, and the new commit is not a descendant of the "
+                "pinned one (force-push/rewrite?) — verified reset to false for "
+                "re-attestation") in log
+        assert "semver immutability trust event" not in log
 
     def test_updater_fixture_stale_releases_are_removed(self, repo_root, tmp_path):
         """Roll-forward is a MOVE, not an append: every release row whose
@@ -4903,7 +4943,7 @@ class TestUpdaterSimFixtures:
         "author_carry", "carry_cap", "carry_dev_launder", "carry_verified",
         "dev_churn", "dev_reset", "lifecycle_carry", "new_name",
         "reattested_verified", "release_lineage_ok", "roll_forward",
-        "same_version_trust_reset", "stale_remove",
+        "same_version_non_lineage", "same_version_trust_reset", "stale_remove",
     )
     SIM_CANONICAL_KEY_ORDER = (
         "name", "title", "type", "repo", "ref", "artifactSha256", "version",
@@ -5734,10 +5774,11 @@ class TestSuiteInventoryFloor:
     # tag from silently re-minting install bytes and that hold the trust
     # boundary — at landing test_trust_boundary_guards_are_carried,
     # test_updater_log_sanitizes_untrusted_strings,
-    # test_updater_fixture_release_lineage_ahead_and_missing and
-    # test_updater_fixture_same_version_repin_resets_trust.
+    # test_updater_fixture_release_lineage_ahead_and_missing,
+    # test_updater_fixture_same_version_repin_resets_trust, and (S-plugins-009)
+    # test_updater_fixture_same_version_non_lineage_holds_the_pin.
     RETAG_TRUST_RE = re.compile(r"retag|repin|lineage|trust")
-    RETAG_TRUST_FLOOR = 4
+    RETAG_TRUST_FLOOR = 5
 
     @staticmethod
     def _law_classes(repo_root):

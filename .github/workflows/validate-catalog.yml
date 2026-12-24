@@ -547,7 +547,7 @@ jobs:
           for fixture in author_carry carry_cap carry_dev_launder carry_verified \
                          dev_churn dev_reset lifecycle_carry new_name \
                          reattested_verified release_lineage_ok roll_forward \
-                         same_version_trust_reset stale_remove; do
+                         same_version_non_lineage same_version_trust_reset stale_remove; do
             src="tests/fixtures/updater/${fixture}.json"
             test -f "${src}" || { echo "::error::missing sim fixture ${src}"; exit 1; }
             php scripts/update-checksums.php --sim --fixtures "${src}" \
@@ -563,7 +563,7 @@ jobs:
               || { echo "::error::${fixture}: sim output fails plugins.schema.json (jsonschema)"; exit 1; }
             ran=$((ran + 1))
           done
-          [ "${ran}" -eq 13 ] || { echo "::error::sim contract ran ${ran} of 13 listed fixtures — refusing a vacuous pass"; exit 1; }
+          [ "${ran}" -eq 14 ] || { echo "::error::sim contract ran ${ran} of 14 listed fixtures — refusing a vacuous pass"; exit 1; }
           # Zero-drop inventory (S-plugins-016): every committed fixture in the
           # directory must have been run — a fixture added without joining the
           # loop above reddens HERE, not just in the local mirror test.

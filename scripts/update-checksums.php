@@ -21,7 +21,10 @@
  * The security laws below are load-bearing and pinned by tests: a verified
  * attestation is only ever carried through the lineage decision
  * (releaseLineageOk + reattestedVerified) — a recreated tag or a broken
- * lineage resets trust with a TRUST line; the carry is further capped by
+ * lineage resets trust with a TRUST line; the same-version (recreated-tag)
+ * branch consults lineage too (phlix-plugins-011 / S-plugins-009), and a
+ * NON-descendant retag is HELD at its lineaged bytes and surfaced as a
+ * yanked-review ::warning:: rather than silently re-minted; the carry is further capped by
  * version distance (verifiedCarryAgeExceeded at VERIFY_CARRY_MAX_STEPS) so a
  * roll-forward spanning more than the cap resets trust the same way
  * (phlix-plugins-005); dev entries are never verified;
@@ -776,7 +779,11 @@ function releaseLineageOk(string $name, string $oldRef, string $newRef): bool
 // caller applies it only when the entry actually WAS verified and the pin moved.
 //   * SAME (name, version) with a different commit = a RECREATED TAG. A published
 //     semver version is supposed to be immutable; its artifact changed under the
-//     audience, so this is always a trust event — reset, lineage not consulted;
+//     audience, so this is always a trust event — reset. Lineage is consumed here
+//     too (phlix-plugins-011 / S-plugins-009): a descendant retag is the plain
+//     immutability breach, a NON-descendant one is the worse event — the tag was
+//     rewritten onto bytes that never followed the pinned commit — and the caller
+//     holds the pin instead of re-minting it (see the same-version branch);
 //   * version roll-forward with broken/unknown lineage → reset (a rewrite or a
 //     non-descendant tag carries no inherited trust);
 //   * version roll-forward with fast-forward lineage → keeps (the standing
@@ -787,6 +794,9 @@ function reattestedVerified(bool $wasVerified, bool $pinMoved, bool $sameVersion
         return [true, null];
     }
     if ($sameVersionRepin) {
+        if (!$lineageOk) {
+            return [false, 'tag recreated — same version, different commit, and the new commit is not a descendant of the pinned one (force-push/rewrite?)'];
+        }
         return [false, 'tag recreated — same version, different commit (semver immutability trust event)'];
     }
     if (!$lineageOk) {
@@ -1538,6 +1548,7 @@ foreach ($state as $name => $st) {
                 $oldEntry = $plugins['plugins'][$existingIndex];
                 $entry = $oldEntry;
                 $upsertOldRef = isset($oldEntry['ref']) && is_string($oldEntry['ref']) ? $oldEntry['ref'] : '';
+                $upsertOldSha = isset($oldEntry['artifactSha256']) && is_string($oldEntry['artifactSha256']) ? $oldEntry['artifactSha256'] : '';
                 $entry['ref'] = $tagged['sha'];
                 $entry['artifactSha256'] = $tagged['sha256'];
                 $entry['type'] = $releaseType;
@@ -1551,25 +1562,52 @@ foreach ($state as $name => $st) {
                 // (idempotent no-diff), so only manifests that actually speak
                 // move the field.
                 $entry['author'] = manifestAuthor($tagManifest);
-                if (($entry['verified'] ?? false) === true && $upsertOldRef !== $tagged['sha']) {
-                    [$carryOk, $trustNote] = reattestedVerified(true, true, true, true);
+                // phlix-plugins-011 (S-plugins-009): the same-version (recreated-
+                // tag) branch used to hardcode reattestedVerified(true,true,true,
+                // true) — lineage never consulted — so a force-pushed retag
+                // silently re-minted a published version's install target to
+                // unlineaged bytes. Feed the compare-API verdict in through the
+                // same seam roll-forward uses (fixture/skip runs call no gh, so
+                // the probe fires only when the lineage map or a live fetch is
+                // available). A NON-descendant retag is HELD: the pin keeps its
+                // lineaged bytes and the event surfaces as a yanked-review
+                // ::warning:: for a human, never a silent re-mint. A descendant
+                // retag moves the pin and is only the plain immutability event.
+                $upsertPinMoved = $upsertOldRef !== $tagged['sha'];
+                $sameVerLineageOk = true; // seam-unavailable default: immutability-only reset
+                if ($upsertPinMoved && (envOr('PHLIX_SIM_LINEAGE_JSON', '') !== '' || !skipFetch())) {
+                    $sameVerLineageOk = releaseLineageOk($name, $upsertOldRef, $tagged['sha']);
+                    if ($sameVerLineageOk === false) {
+                        $entry['ref'] = $upsertOldRef;
+                        $entry['artifactSha256'] = $upsertOldSha;
+                        echo 'yanked-review ::warning::' . $name . '@' . $tagVersion
+                            . ': recreated tag is not a descendant of the pinned commit — pin HELD at '
+                            . substr($upsertOldRef, 0, 12) . "... (unlineaged retag bytes refused; needs review)\n";
+                    }
+                }
+                if (($entry['verified'] ?? false) === true && $upsertPinMoved) {
+                    [$carryOk, $trustNote] = reattestedVerified(true, true, true, $sameVerLineageOk);
                     if ($carryOk === false) {
                         $entry['verified'] = false;
                         echo 'TRUST ' . $name . '@' . $tagVersion . ': ' . $trustNote . " — verified reset to false for re-attestation\n";
                     }
                 }
                 if ($entry !== $oldEntry) {
-                    $oldSha = isset($oldEntry['artifactSha256']) && is_string($oldEntry['artifactSha256']) ? $oldEntry['artifactSha256'] : '';
-                    $oldRef = isset($oldEntry['ref']) && is_string($oldEntry['ref']) ? $oldEntry['ref'] : '';
-                    $line = 'Plugin ' . $name . ': ' . substr($oldSha, 0, 16) . '... -> ' . substr($tagged['sha256'], 0, 16) . '...';
-                    if ($oldRef !== $tagged['sha']) {
-                        $line .= ' (ref ' . substr($oldRef, 0, 12) . '... -> ' . substr($tagged['sha'], 0, 12) . '...)';
+                    $oldSha = $upsertOldSha;
+                    $oldRef = $upsertOldRef;
+                    // Report the bytes the row ACTUALLY lands on ($entry), not the
+                    // retagged bytes: a held non-descendant pin must never log as
+                    // a move. In the normal/descendant case $entry carries the
+                    // tagged bytes, so this is byte-identical to the old line.
+                    $line = 'Plugin ' . $name . ': ' . substr($oldSha, 0, 16) . '... -> ' . substr($entry['artifactSha256'], 0, 16) . '...';
+                    if ($oldRef !== $entry['ref']) {
+                        $line .= ' (ref ' . substr($oldRef, 0, 12) . '... -> ' . substr($entry['ref'], 0, 12) . '...)';
                     }
                     echo $line . "\n";
                     $plugins['plugins'][$existingIndex] = $entry;
                     $changed = true;
                     $changedPlugins[] = $name;
-                    $updated[] = $name . ': ' . substr($tagged['sha256'], 0, 16);
+                    $updated[] = $name . ': ' . substr($entry['artifactSha256'], 0, 16);
                 }
             } else {
                 // New release entry (first tag, or roll-forward to a newer tag).
