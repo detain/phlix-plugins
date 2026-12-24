@@ -1,7 +1,7 @@
 name: Validate catalog
 
 # Validates plugins.json (the trust root the Phlix server reads) on pushes to
-# master, on pull requests, and on a daily schedule:
+# master, on `v*` release tags, on pull requests, and on a daily schedule:
 #   1. JSON-Schema conformance against plugins.schema.json (pinned validator).
 #   2. plugins.json is valid JSON AND entries are in canonical order (name
 #      ascending, dev-channel entries — version "dev" — last within a name, version
@@ -46,8 +46,12 @@ name: Validate catalog
 #      (S-registry-09).
 #
 # Trust-model containment (review phlix-plugins__seceng M-06):
-#   - Push triggers are scoped to master: a branch push elsewhere (or in a fork's
-#     remote refs visible here) does not burn the full validation fleet.
+#   - Push triggers are scoped to master plus the `v*` release tags: a branch
+#     push elsewhere (or in a fork's remote refs visible here) does not burn the
+#     full validation fleet. The tag admission is deliberate (review
+#     plugins-009): installs resolve the catalog AT the tag, and tags are
+#     hand-cut from master (the automation never tags), so a tag push attests
+#     master's own trust surface at the ref that matters — no new boundary.
 #   - The pytest job executes REPO Python. On a fork PR, the merge ref is
 #     PR-authored code, so arbitrary attacker Python would run on our runners
 #     with the catalog checkout. pytest therefore runs on pushes, on SAME-REPO
@@ -76,6 +80,18 @@ name: Validate catalog
 on:
   push:
     branches: [master]
+    # (review plugins-009 / S-plugins-007) The catalog release IS a tag (README
+    # 'Publishing a catalog release') and servers resolve the official catalog
+    # at an immutable vX.Y.Z ref, but the fleet never fired at one: a tag cut
+    # atop bot-era master could ship bytes whose last schema/manifest
+    # attestation predated the intervening bot commits — the daily schedule
+    # closed that gap only within a day, and only for content master still
+    # carries. A tag push is a `push` event whose default checkout is the tag's
+    # commit, so the schema job's ajv + jq-gate legs and the manifest job
+    # (needs: schema) re-attest the exact ref every install resolves, at the
+    # moment of the cut. Scoped to `v*`: no stray tag burns the fleet. Pinned
+    # by TestWorkflowContract.test_release_tags_trigger_the_attestation_leg_set.
+    tags: ['v*']
   pull_request:
   # Daily re-attestation of master (review plugins-catalog__devops #2[m], PG-116).
   # Bot pushes never re-trigger this workflow, so between human pushes the ajv /

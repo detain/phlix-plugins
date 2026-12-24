@@ -3330,6 +3330,54 @@ class TestWorkflowContract:
         assert "master leads the latest published release tag" not in r.stdout
         assert "OK: master leads the latest published tag v2.4.0 by 2 commit(s)" in r.stdout
 
+    def test_release_tags_trigger_the_attestation_leg_set(self, validate_wf):
+        """(review plugins-009 / S-plugins-007) The catalog release is a TAG and
+        servers resolve the official catalog at that immutable ref — but the
+        fleet never fired on tag pushes, so a tag cut atop bot-era master could
+        ship bytes whose last schema/manifest attestation predated the
+        intervening bot commits. Pin the landed shape structurally: exactly one
+        real `tags: ['v*']` key under `on: push:` (anchored on the whole key
+        line so comment vocabulary cannot stand in — the dispatch-trigger
+        idiom), `branches: [master]` standing beside it, and the attestation
+        leg set a tag push must run: the schema job's ajv + jq-gate legs and
+        the blocking manifest job behind `needs: schema`, none of which may
+        carry a job-level `if:` guard (a tag push IS a `push` event, but a
+        guard could still exclude it — the leg set must be guard-free to
+        attest at the cut). The tag-currency disclosure step stays riding the
+        schema job unchanged: this leg added a trigger, not a blocking arm to
+        the disclosure-only step plugins-023 pinned."""
+        on_block = validate_wf[: validate_wf.index("\njobs:")]
+        assert re.search(r"^ {2}push:\n(?:.*\n)*? {4}branches: \[master\]\n",
+                         on_block, re.M), "the push trigger lost its master branch filter"
+        tags_lines = [ln for ln in on_block.splitlines()
+                      if re.match(r"^ {4}tags: \['v\*'\]$", ln)]
+        assert len(tags_lines) == 1, (
+            f"expected exactly one real tags: ['v*'] key under on: push:, found "
+            f"{len(tags_lines)} — the v* release-tag attestation trigger is "
+            "gone or duplicated (plugins-009)")
+        schema_slice = self._job_slice(validate_wf, "schema")
+        manifest_slice = self._job_slice(validate_wf, "manifest")
+        assert schema_slice is not None, "schema job vanished from validate-catalog.yml"
+        assert manifest_slice is not None, "manifest job vanished from validate-catalog.yml"
+        for job, s in (("schema", schema_slice), ("manifest", manifest_slice)):
+            assert "\n    if:" not in s, (
+                f"the {job} job grew a job-level if: guard — a tag push could "
+                "silently skip the release attestation leg (plugins-009)")
+        schema_code = "\n".join(ln for ln in schema_slice.splitlines()
+                                if not self._is_comment(ln))
+        assert "ajv validate" in schema_code and "-s plugins.schema.json" in schema_code, \
+            "the schema job's ajv leg left the tag-attested set"
+        assert "jq -e -r -f scripts/catalog-gate.jq plugins.json" in schema_code, \
+            "the schema job's jq-gate leg left the tag-attested set"
+        manifest_code = "\n".join(ln for ln in manifest_slice.splitlines()
+                                  if not self._is_comment(ln))
+        assert "\n    needs: schema\n" in manifest_code, \
+            "the manifest leg no longer runs behind schema validation"
+        assert "-s manifest.schema.json" in manifest_code, \
+            "the manifest leg's ajv invocation moved — the tag-attested set changed"
+        assert self._TAG_CURRENCY_MARKER in schema_slice, \
+            "the tag-currency disclosure step left the schema job"
+
 
 class TestDispatchInitiatorGuard:
     """(plugins-020 — phlix-plugins::S-plugins-014) repository_dispatch type
