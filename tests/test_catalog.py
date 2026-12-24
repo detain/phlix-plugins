@@ -61,6 +61,7 @@ import ast
 import base64
 import copy
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -1552,7 +1553,7 @@ class TestWorkflowContract:
         # the refusal messages, so a phrase search survives moving/deleting the
         # command. Pin the statement itself and order against the digest statement.
         gzip_statement = (
-            "$gzStatus = trim((string) shell_exec('gzip -t ' . $tarball . ' 2>/dev/null; echo $?'));"
+            "$gzStatus = trim((string) shell_exec('gzip -t ' . escapeshellarg($tarball) . ' 2>/dev/null; echo $?'));"
         )
         assert gzip_statement in updater_php, \
             "gzip stream-integrity COMMAND vanished from the updater (a comment is not a check)"
@@ -2017,7 +2018,7 @@ class TestWorkflowContract:
         unpacked copy once digest+manifest are captured (and on every early
         failure path) — 41 repos x 2 targets no longer accumulate in stateDir."""
         assert updater_php.count("@unlink($tarball)") >= 5, "tarball cleanup paths missing"
-        assert updater_php.count("shell_exec('rm -rf ' . $extract)") == 2, (
+        assert updater_php.count("shell_exec('rm -rf ' . escapeshellarg($extract))") == 2, (
             "extract dir must be removed on the aborted entry AND after capture"
         )
 
@@ -2041,10 +2042,12 @@ class TestWorkflowContract:
         )
         # def + 21 call sites (W-min85: 13; W-min86 tag-charset WARNs: +2; CAT-4
         # stale-pin warning/summary names: +4; S-registry-01 admission partition
-        # invalid-name guard: +1; S-registry-01 fail-closed allowlist abort: +1);
+        # invalid-name guard: +1; S-registry-01 fail-closed allowlist abort: +1;
+        # S-plugins-011 safe-path refusals (stateDir charset, state-path
+        # symlink/non-regular, tempnam fetch file): +3);
         # growth must be deliberate (rotate this pin). The -11 undiscovered-summary
         # uses array_map('logSafe', ...) — callable-by-name, not counted here.
-        assert updater_php.count("logSafe(") == 22, "logSafe definition/call-site count moved"
+        assert updater_php.count("logSafe(") == 25, "logSafe definition/call-site count moved"
         for pin in (
             "(effective URL: '\" . logSafe($effective)",          # fork-guard refusal
             "raw output follows)\\n\" . logSafe($discoveryJson)",  # discovery dump
@@ -2066,11 +2069,15 @@ class TestWorkflowContract:
         """(M-PHLIX-PLUGINS-24) The header contract must enumerate EVERY exit(1)
         cause. Pinned inventory: state-file write, discovery, all-skipped, JSON
         decode, shape-invalid, JSON encode, catalog write, admission-allowlist
-        fail-closed, admission-queue write, semver authority = 10 sites ->
+        fail-closed, admission-queue write, semver authority, plus the three
+        S-plugins-011 safe-path sites (unsafe PHLIX_STATE_DIR charset, state
+        path that pre-exists as a symlink/non-regular file, state-file 0600
+        chmod failure) = 13 sites ->
         the prose set (discovery / state-file write / unparseable (invalid
         JSON or no 'plugins' array) / encode / catalog write / admission
-        allowlist / admission queue / semver authority / all-skipped)."""
-        assert updater_php.count("exit(1)") == 10, "exit(1) inventory moved; reconcile the header"
+        allowlist / admission queue / semver authority / unsafe state dir /
+        symlinked state path / state chmod / all-skipped)."""
+        assert updater_php.count("exit(1)") == 13, "exit(1) inventory moved; reconcile the header"
         for pin in (
             "discovery failure, a state-file",
             "write failure, an unparseable catalog (invalid JSON",
@@ -2078,6 +2085,8 @@ class TestWorkflowContract:
             "admission allowlist",
             "admission-queue write failure",
             "malformed semver authority (plugins.schema.json)",
+            "PHLIX_STATE_DIR (charset gate, plugins-027)",
+            "pre-exists as a symlink or non-regular file, a state-file 0600 chmod",
         ):
             assert pin in updater_php, f"Robustness contract lost cause clause: {pin}"
 
@@ -5169,7 +5178,7 @@ class TestRefusalVocabulary:
 
     def test_updater_validation_surfaces_speak_refuse(self, updater_php):
         """Every fail-closed VALIDATION/TRUST arm carries the token (admission
-        allowlist, catalog parse/shape, semver authority, and the five
+        allowlist, catalog parse/shape, semver authority, and the six
         tarball trust refusals); the operational exits keep ERROR — the
         documented split. Bare quoted `'FATAL: ` is the fourth-token class
         that once slipped through: zero occurrences on a validation stop are
@@ -5185,9 +5194,9 @@ class TestRefusalVocabulary:
             "REFUSE: semver authority missing or malformed",
         ):
             assert frag in updater_php, f"updater refusal surface lost token: {frag!r}"
-        assert updater_php.count("REFUSE: tarball for") == 5, (
+        assert updater_php.count("REFUSE: tarball for") == 6, (
             "curl partial-bytes / redirect-ownership / gzip-integrity / "
-            "mktemp-fresh-dir / tar-integrity trust "
+            "mktemp-fresh-dir / tar-integrity / tempnam-fetch-file trust "
             "refusals must all speak REFUSE")
         assert updater_php.count("'FATAL: ") == 0, (
             "a bare FATAL:-prefixed validation stop reappeared — every "
@@ -5530,7 +5539,7 @@ class TestTarHardening:
         ownership/mode drops, and an rc capture that aborts before readManifest."""
         assert "trim((string) shell_exec('mktemp -d'))" in updater_php, \
             "extraction must target a fresh mktemp -d directory"
-        tar_leg = ("shell_exec('tar -xzf ' . $tarball . ' -C ' . $extract . "
+        tar_leg = ("shell_exec('tar -xzf ' . escapeshellarg($tarball) . ' -C ' . escapeshellarg($extract) . "
                    "' --strip-components=1 --no-same-owner "
                    "--no-same-permissions 2>/dev/null; echo $?'));")
         assert tar_leg in updater_php, \
@@ -5637,6 +5646,262 @@ class TestTarHardening:
             "dev digest must stay the tarball-bytes sha256 (S-09 conservation law)"
         assert row["verified"] is False
         assert (state / f"sha256_{self.NAME}.txt").exists()
+
+
+class TestShellQuotingSafePaths:
+    """(plugins-013 / plugins-027 — S-plugins-011) Shell-quoting and safe-path
+    hardening of the updater's temp/state handling: every interpolated path in
+    fetchTargetTarball() passes through escapeshellarg(), PHLIX_STATE_DIR is
+    gated on a safe charset (fail-loud REFUSE, exit 1), writeStateFile()
+    refuses a pre-existing symlink/non-regular path and lands 0600, and the
+    tarball is fetched into an O_EXCL-created tempnam file instead of the
+    predictable <stateDir>/phlix_plugin_<name>.tar.gz. The static pins lock
+    the invocation contract; the executable legs drive the staged updater
+    with fake gh/curl (the TestTarHardening harness idiom, extended so the
+    fake curl reports the -o target and its mode), so every refusal is
+    observed behavior — delete a guard and its leg goes red."""
+
+    NAME = "phlix-plugin-shq"
+    FAKE_SHA = "fedcba9876543210fedcba9876543210fedcba98"
+
+    @pytest.fixture
+    def updater_php(self, repo_root):
+        return (repo_root / "scripts" / "update-checksums.php").read_text()
+
+    # --- static invocation pins -------------------------------------------------
+
+    def test_every_interpolated_path_in_the_fetch_helper_is_escaped(self, updater_php):
+        """(plugins-013) curl -o, gzip -t, sha256sum, tar -xzf and rm -rf all
+        receive paths; each shell_exec line that interpolates $tarball or
+        $extract must wrap that variable in escapeshellarg(). A bare ' . $var
+        is a shell-injection seam the moment the path carries a space or a
+        metacharacter (PHLIX_STATE_DIR is an env seam; $extract is mktemp
+        output — both were interpolated raw before this step)."""
+        i = updater_php.index("function fetchTargetTarball")
+        j = updater_php.index("function deriveTitle", i)
+        body = updater_php[i:j]
+        seen = 0
+        for ln in body.splitlines():
+            s = ln.strip()
+            if "shell_exec(" not in s or s.startswith("//") or s.startswith("*"):
+                continue
+            # Only the COMMAND counts: `$extract = trim((string) shell_exec(
+            # 'mktemp -d'))` names $extract on the assignment side of the
+            # shell_exec( call, not inside it.
+            cmd = s[s.index("shell_exec(") + len("shell_exec("):]
+            for var in ("$tarball", "$extract"):
+                if var in cmd:
+                    seen += 1
+                    assert f"escapeshellarg({var})" in cmd, (
+                        f"unquoted {var} interpolation reached a shell command: {s}"
+                    )
+        # 7 variable-in-command sites: -o, gzip -t, sha256sum, tar (tarball +
+        # extract = 2) and the two rm -rf legs — the census must not shrink.
+        assert seen == 7, f"escapement census moved: expected 7 var-in-command sites, saw {seen}"
+        assert "shell_exec('rm -rf ' . $extract)" not in updater_php, (
+            "the unquoted rm -rf leg is back")
+
+    def test_tarball_lands_in_a_private_unpredictable_tempnam_file(self, updater_php):
+        """(plugins-013) The fetch target used to be a PREDICTABLE path in
+        world-writable /tmp with default perms — a co-tenant could pre-create
+        it (symlink) or read the bytes between fetch and unlink. tempnam()
+        creates with O_EXCL and 0600, so the name is unpredictable and the
+        inode is ours before a single byte is requested."""
+        assert "$dir . '/phlix_plugin_' . $name . $suffix . '.tar.gz'" not in updater_php, (
+            "the predictable tarball path is back")
+        assert "tempnam($dir, 'phlix_plugin_' . $name . $suffix . '_')" in updater_php, (
+            "fetch target must be an O_EXCL-created tempnam file")
+        assert "REFUSE: tarball for" in updater_php, "tempnam failure must speak REFUSE"
+
+    def test_state_dir_charset_guard_is_pinned(self, updater_php):
+        """(plugins-027) PHLIX_STATE_DIR scopes every state path and reaches
+        shell command lines through the fetch legs; the seam accepts nothing
+        but a plain absolute path over ^/[A-Za-z0-9._/-]+$, and a mismatch
+        fails loud (REFUSE + exit 1) rather than sanitizing."""
+        assert "const STATE_DIR_RE = '~^/[A-Za-z0-9._/-]+$~';" in updater_php
+        assert "if (!preg_match(STATE_DIR_RE, $dir)) {" in updater_php
+        assert "REFUSE: PHLIX_STATE_DIR fails the safe-path charset" in updater_php
+
+    def test_state_file_writer_refuses_unsafe_paths_and_locks_mode(self, updater_php):
+        """(plugins-027) writeStateFile must refuse a pre-existing SYMLINK or
+        NON-REGULAR file at the state path (Phase C trusts exactly what these
+        files hold), and chmod 0600 with a loud failure — the mode is the law."""
+        assert "is_link($path) || (file_exists($path) && !is_file($path))" in updater_php
+        assert "REFUSE: state path is a symlink or non-regular file" in updater_php
+        assert "chmod($path, 0600)" in updater_php
+        assert "ERROR: could not chmod state file to 0600" in updater_php
+
+    # --- executable legs ---------------------------------------------------------
+
+    def _live_run(self, tmp_path, tarball_fixture, pre=None):
+        """Drive the staged updater LIVE (no PHLIX_SKIP_FETCH) with fake gh +
+        fake curl serving `tarball_fixture`. The fake curl appends
+        '<mode> <path>' for its -o target to $OUTLOG, so the fetch file's
+        name and mode are observable even though the updater unlinks it.
+        `pre(tmp_path, state)` runs after the state dir exists and before the
+        subprocess starts (plant hostile paths there)."""
+        php = shutil.which("php")
+        if php is None:  # pragma: no cover - ubuntu runners ship php
+            pytest.skip("php binary unavailable in this venue")
+        script = TestWorkflowContract._stage_updater_copy("", tmp_path)
+        state = tmp_path / "state"
+        state.mkdir()
+        (state / "plugins.json").write_text(json.dumps({"schemaVersion": 2, "plugins": []}))
+        allow = tmp_path / "allowlist.json"
+        allow.write_text(json.dumps({"admit": [self.NAME], "pending": [], "retired": []}))
+        bindir = tmp_path / "bin"
+        bindir.mkdir()
+        gh = bindir / "gh"
+        gh.write_text(
+            "#!/bin/sh\n"
+            'case "$*" in\n'
+            '  */commits/*) echo ' + self.FAKE_SHA + ' ;;\n'
+            '  *tags*) exit 0 ;;\n'
+            '  *) printf \'{"default_branch":"master","topics":[],'
+            '"owner":"detain","full_name":"detain/' + self.NAME + '"}\\n\' ;;\n'
+            "esac\n"
+        )
+        gh.chmod(0o755)
+        curl = bindir / "curl"
+        curl.write_text(
+            "#!/bin/sh\n"
+            "out=; url=\n"
+            'for a in "$@"; do\n'
+            '  case "$prev" in -o) out="$a" ;; esac\n'
+            '  case "$a" in http*) url="$a" ;; esac\n'
+            '  prev="$a"\n'
+            "done\n"
+            'printf \'%s %s\\n\' "$(stat -c \'%a\' "$out" 2>/dev/null || echo nosuch)" "$out" >> "$OUTLOG"\n'
+            'cp "$FAKE_TARBALL" "$out" || exit 22\n'
+            'printf \'%s\\t0\\n\' "$url"\n'
+        )
+        curl.chmod(0o755)
+        ws = tmp_path / "ws"
+        ws.mkdir()
+        if pre is not None:
+            pre(tmp_path, state)
+        env = {
+            "PATH": f"{bindir}:/usr/bin:/bin",
+            "TMPDIR": str(tmp_path),
+            "PHLIX_STATE_DIR": str(state),
+            "PHLIX_DISCOVERY_JSON": json.dumps([self.NAME]),
+            "PHLIX_ADMISSION_ALLOWLIST": str(allow),
+            "GITHUB_WORKSPACE": str(ws),
+            "GITHUB_OUTPUT": str(tmp_path / "gh_output"),
+            "GITHUB_STEP_SUMMARY": str(tmp_path / "step_summary.md"),
+            "FAKE_TARBALL": str(tarball_fixture),
+            "OUTLOG": str(tmp_path / "outlog"),
+        }
+        r = subprocess.run([php, str(script)], env=env, capture_output=True, text=True, timeout=60)
+        return r, state, ws
+
+    def test_fetch_target_is_private_and_unpredictable(self, tmp_path):
+        """The real fetch leg lands on a 0600 tempnam file inside the state
+        dir carrying the recognizable prefix — never the old predictable
+        phlix_plugin_<name>.tar.gz path."""
+        from pathlib import Path
+        clean, _, _ = TestTarHardening._build_tar_fixtures(tmp_path)
+        r, state, _ws = self._live_run(tmp_path, clean)
+        assert r.returncode == 0, f"clean entry must go green: {r.stderr}\n{r.stdout}"
+        targets = [ln.split(" ", 1) for ln in (tmp_path / "outlog").read_text().splitlines() if ln]
+        assert len(targets) == 1, f"expected exactly one fetch target, saw {targets}"
+        mode, path = targets[0]
+        assert mode == "600", f"fetch file must be private (0600), got mode {mode}: {path}"
+        p = Path(path)
+        assert p.parent == state, f"fetch target escaped the state dir: {path}"
+        assert p.name.startswith(f"phlix_plugin_{self.NAME}_"), (
+            f"fetch name lost the operator-recognizable prefix: {p.name}")
+        assert p.name != f"phlix_plugin_{self.NAME}.tar.gz", (
+            "the predictable tarball path is back")
+
+    def test_state_files_land_0600(self, tmp_path):
+        """Every state file Phase C trusts (ref, digest, manifest, topics)
+        must be private: 0600 on a fresh live run."""
+        clean, _, _ = TestTarHardening._build_tar_fixtures(tmp_path)
+        r, state, _ws = self._live_run(tmp_path, clean)
+        assert r.returncode == 0, f"clean entry must go green: {r.stderr}\n{r.stdout}"
+        for fname in (f"ref_{self.NAME}.txt", f"sha256_{self.NAME}.txt",
+                      f"manifest_{self.NAME}.json", f"topics_{self.NAME}.json"):
+            fpath = state / fname
+            assert fpath.exists(), f"missing state file {fname}"
+            assert fpath.stat().st_mode & 0o777 == 0o600, (
+                f"state file {fname} is not 0600: {oct(fpath.stat().st_mode & 0o777)}")
+
+    def test_planted_symlink_state_path_is_refused_not_written_through(self, tmp_path):
+        """A co-tenant symlink planted at the first state path (ref_<name>.txt)
+        must abort the run RED with the REFUSE token — the write must never
+        follow the link to its target."""
+        clean, _, _ = TestTarHardening._build_tar_fixtures(tmp_path)
+        victim = tmp_path / "victim.txt"
+        victim.write_text("ORIGINAL")
+
+        def plant(_tmp, state):
+            (state / f"ref_{self.NAME}.txt").symlink_to(victim)
+
+        r, _state, ws = self._live_run(tmp_path, clean, pre=plant)
+        assert r.returncode == 1, f"a symlinked state path must exit red: {r.stdout}"
+        assert "REFUSE: state path is a symlink or non-regular file" in r.stderr, r.stderr
+        assert victim.read_text() == "ORIGINAL", "the write followed the planted symlink"
+        assert not (ws / "plugins.json").exists(), (
+            "the refused run must never reach the catalog write-back")
+
+    def test_planted_fifo_state_path_is_refused(self, tmp_path):
+        """A fifo at a state path would HANG file_put_contents (no reader) —
+        the non-regular refusal fires before the write, so the run dies red
+        and loud instead of sitting until the job timeout."""
+        clean, _, _ = TestTarHardening._build_tar_fixtures(tmp_path)
+
+        def plant(_tmp, state):
+            os.mkfifo(state / f"ref_{self.NAME}.txt")
+
+        r, _state, _ws = self._live_run(tmp_path, clean, pre=plant)
+        assert r.returncode == 1, f"a fifo state path must exit red: {r.stdout}"
+        assert "REFUSE: state path is a symlink or non-regular file" in r.stderr, r.stderr
+
+    @pytest.mark.parametrize("value, expect_ok", [
+        ("/tmp", True),
+        ("/var/tmp/phlix.state-1_2", True),
+        ("", True),  # empty is the documented envOr unset-default leg -> /tmp
+        ("relative/path", False),
+        ("/tmp; touch PWNED", False),
+        ("/tmp/a b", False),
+        ("/tmp/$(id)", False),
+        ("/tmp/`x`", False),
+        ("/tmp/a|b", False),
+        ("/tmp/a&b", False),
+        ("/tmp/a'b", False),
+        ('/tmp/a"b', False),
+        ("/tmp/a\nb", False),
+        ("/tmp/a\\b", False),
+        ("/tmp/a*b", False),
+        ("/tmp/\u00e9", False),
+    ], ids=[
+        "tmp", "charset-plain", "empty-is-default", "relative", "semicolon-injection",
+        "space", "dollar-paren", "backtick", "pipe", "ampersand", "single-quote",
+        "double-quote", "newline", "backslash", "glob", "non-ascii",
+    ])
+    def test_state_dir_charset_table_accept_reject(self, repo_root, tmp_path, value, expect_ok):
+        """Table-driven charset law driven through the updater's own
+        --check-state-dir seam (the --print-semver-re idiom): stateDir() is
+        called exactly as the pipeline calls it. The injection rows run with
+        cwd=tmp_path, so a value that ever reached a shell would leave a
+        PWNED file behind — its absence is asserted too."""
+        php = shutil.which("php")
+        if php is None:  # pragma: no cover - ubuntu runners ship php
+            pytest.skip("php binary unavailable in this venue")
+        env = {"PATH": "/usr/bin:/bin", "HOME": str(tmp_path)}
+        if value:
+            env["PHLIX_STATE_DIR"] = value
+        r = subprocess.run(
+            [php, str(repo_root / "scripts" / "update-checksums.php"), "--check-state-dir"],
+            env=env, cwd=str(tmp_path), capture_output=True, text=True, timeout=30,
+        )
+        if expect_ok:
+            assert r.returncode == 0, f"safe value refused: {value!r} -> {r.stderr}"
+        else:
+            assert r.returncode == 1, f"unsafe value accepted: {value!r} -> {r.stdout}"
+            assert "REFUSE: PHLIX_STATE_DIR fails the safe-path charset" in r.stderr, r.stderr
+        assert not (tmp_path / "PWNED").exists(), "state-dir value reached a shell"
 
 
 class TestLifecycleCarry:
@@ -5799,7 +6064,7 @@ class TestSuiteInventoryFloor:
     # shipped steps rotated it up. Measuring after the addition is what makes
     # the plant work — a floor copied from the pre-edit count would still be
     # met by the very deletion it exists to catch.
-    CLASS_FLOOR = 34
+    CLASS_FLOOR = 35
 
     # The guard is never a witness for the family it guards: its own method
     # names carry the family words, so they are excluded from the counts.

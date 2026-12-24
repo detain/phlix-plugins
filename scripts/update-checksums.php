@@ -63,8 +63,11 @@ declare(strict_types=1);
 // write failure, an unparseable catalog (invalid JSON or no 'plugins'
 // array), a JSON encode failure, a catalog write failure, a missing or
 // malformed admission allowlist, an admission-queue write failure, a missing
-// or malformed semver authority (plugins.schema.json), or a run where every
-// discovered, admitted repo was skipped or failed and
+// or malformed semver authority (plugins.schema.json), an unsafe
+// PHLIX_STATE_DIR (charset gate, plugins-027), a state-file path that
+// pre-exists as a symlink or non-regular file, a state-file 0600 chmod
+// failure (plugins-027), or a run where
+// every discovered, admitted repo was skipped or failed and
 // nothing was queued for admission. Entries are never removed except
 // stale release entries (same name as a plugin with tags, version != "dev" &&
 // != latest tag version); entries of plugins absent from discovery are never
@@ -80,6 +83,13 @@ const PLUGIN_NAME_RE = '/^phlix-plugin-[a-z0-9][a-z0-9-]*$/';
 // like 'evil/../secret' walks the API path out of the repo scope.
 const SAFE_BRANCH_RE = '/^(?!.*\.\.)(?!.*\/\/)[A-Za-z0-9][A-Za-z0-9._\/-]*$/';
 const SAFE_TAG_RE = '/^[A-Za-z0-9._\/-]+$/';
+// plugins-027 (S-plugins-011): PHLIX_STATE_DIR scopes every Phase B state file,
+// the private fetch file below and the pristine plugins.json read, and its
+// value reaches shell command lines through the fetch legs (curl -o, gzip -t,
+// sha256sum, tar -xzf, rm -rf). A sim value born with shell metacharacters
+// would smuggle them into those commands, so the seam accepts NOTHING but a
+// plain absolute path over this charset — anything else is a loud refusal.
+const STATE_DIR_RE = '~^/[A-Za-z0-9._/-]+$~';
 const SHA40_RE = '/^[0-9a-f]{40}$/';
 const SHA64_RE = '/^[0-9a-f]{64}$/';
 // Fetch-budget census inputs (review CAT-9): mirrors of the per-fetch
@@ -187,7 +197,15 @@ function stateDir(): string
     // It scopes BOTH the Phase B state files and the Phase C pristine
     // plugins.json read (M-PHLIX-PLUGINS-05: the sim seam is complete —
     // an untouched default reproduces CI byte-for-byte).
-    return envOr('PHLIX_STATE_DIR', '/tmp');
+    // plugins-027: the seam is an ENVIRONMENT boundary, and its value is
+    // interpolated into fetch/state paths — so it is gated on STATE_DIR_RE
+    // and fails loud rather than sanitizing. The CI default (/tmp) passes.
+    $dir = envOr('PHLIX_STATE_DIR', '/tmp');
+    if (!preg_match(STATE_DIR_RE, $dir)) {
+        fwrite(STDERR, 'REFUSE: PHLIX_STATE_DIR fails the safe-path charset: ' . logSafe($dir) . " (expected a plain absolute path over " . STATE_DIR_RE . ")\n");
+        exit(1);
+    }
+    return $dir;
 }
 
 // Fetch census (review CAT-9): fetchTargetTarball() records every archive
@@ -297,8 +315,26 @@ function loadAdmissionLists(): array
 
 function writeStateFile(string $path, string $contents): void
 {
+    // plugins-027: in CI these files land in world-writable /tmp, and Phase C
+    // trusts exactly what they hold (ref, digest, manifest). A pre-existing
+    // SYMLINK at the path — planted by a co-tenant, or a crashed run's
+    // leftover — would silently redirect the write to whatever it points at;
+    // a pre-existing NON-REGULAR file (fifo, socket, device) would hang or
+    // corrupt it. Refuse both outright: the caller cannot tell a hostile path
+    // from a stale one, and neither is ours to overwrite. A regular file from
+    // this or a previous run is still fair game (the updater is idempotent).
+    if (is_link($path) || (file_exists($path) && !is_file($path))) {
+        fwrite(STDERR, 'REFUSE: state path is a symlink or non-regular file: ' . logSafe($path) . " (refusing to write through it)\n");
+        exit(1);
+    }
     if (file_put_contents($path, $contents) === false) {
         fwrite(STDERR, 'ERROR: could not write state file ' . $path . "\n");
+        exit(1);
+    }
+    // 0600: fetch inputs the next phase trusts are never group/world-writable
+    // or readable. A failed chmod is loud — the mode IS the law.
+    if (!chmod($path, 0600)) {
+        fwrite(STDERR, 'ERROR: could not chmod state file to 0600: ' . $path . "\n");
         exit(1);
     }
 }
@@ -472,7 +508,21 @@ function parseTagsSorted(string $tsvOutput): array
 // ---------------------------------------------------------------------------
 function fetchTargetTarball(string $name, string $sha, string $dir, string $suffix): ?array
 {
-    $tarball = $dir . '/phlix_plugin_' . $name . $suffix . '.tar.gz';
+    // plugins-013 (S-plugins-011): the fetch target used to be a PREDICTABLE
+    // name (<stateDir>/phlix_plugin_<name><suffix>.tar.gz) created with
+    // default perms — a co-tenant on the shared /tmp could pre-create that
+    // path (as a symlink, or just read the bytes between fetch and unlink).
+    // tempnam() is the O_EXCL primitive: it loops until it has CREATED the
+    // file exclusively, so the name is unpredictable and the inode is ours
+    // (0600) before a single byte is requested. The recognizable prefix is
+    // kept for operator legibility; nothing downstream keys on the .tar.gz
+    // suffix (isGzipFile reads magic bytes, tar -z sniffs).
+    $tarball = tempnam($dir, 'phlix_plugin_' . $name . $suffix . '_');
+    if (!is_string($tarball) || $tarball === '') {
+        fwrite(STDERR, 'REFUSE: tarball for ' . $name . '@' . substr($sha, 0, 12) . ' could not create a private fetch file (tempnam in ' . logSafe($dir) . ") — refusing entry\n");
+        echo 'SKIP ' . $name . ": fetch-file creation failed — not downloading\n";
+        return null;
+    }
     // --max-time (review seceng M-PHLIX-PLUGINS-09): a stalled CDN connection
     // must not sit until the job timeout; 120s bounds every archive fetch.
     // %{exitcode} (review plugins-catalog__devops #3[m], PG-217): a mid-stream
@@ -486,7 +536,7 @@ function fetchTargetTarball(string $name, string $sha, string $dir, string $suff
     // the two-character literal and curl renders that literal into a real tab;
     // the effective URL never contains a tab, so the strrpos split below is exact.
     $fetchStart = microtime(true);
-    $rawFetch = trim((string) shell_exec('curl -fsSL --max-time 120 "https://github.com/detain/' . $name . '/archive/' . $sha . '.tar.gz" -o ' . $tarball . ' -w \'%{url_effective}\t%{exitcode}\' 2>/dev/null'));
+    $rawFetch = trim((string) shell_exec('curl -fsSL --max-time 120 "https://github.com/detain/' . $name . '/archive/' . $sha . '.tar.gz" -o ' . escapeshellarg($tarball) . ' -w \'%{url_effective}\t%{exitcode}\' 2>/dev/null'));
     $tabPos = strrpos($rawFetch, "\t");
     $effective = $tabPos === false ? $rawFetch : substr($rawFetch, 0, $tabPos);
     $curlExit = $tabPos === false ? '' : substr($rawFetch, $tabPos + 1);
@@ -525,14 +575,14 @@ function fetchTargetTarball(string $name, string $sha, string $dir, string $suff
     // chunked-transfer teardowns), and it runs BEFORE sha256sum so a bad digest is
     // never computed from partial bytes; the manifest extraction below relies on
     // this too (tar -xzf ignores its own exit status here).
-    $gzStatus = trim((string) shell_exec('gzip -t ' . $tarball . ' 2>/dev/null; echo $?'));
+    $gzStatus = trim((string) shell_exec('gzip -t ' . escapeshellarg($tarball) . ' 2>/dev/null; echo $?'));
     if ($gzStatus !== '0') {
         fwrite(STDERR, 'REFUSE: tarball for ' . $name . '@' . substr($sha, 0, 12) . " failed gzip stream-integrity test (gzip -t exit '" . $gzStatus . "') — refusing partial/corrupt bytes\n");
         echo 'SKIP ' . $name . ": tarball failed gzip -t integrity check\n";
         @unlink($tarball);
         return null;
     }
-    $computed = trim((string) shell_exec('sha256sum ' . $tarball . ' | awk \'{print $1}\''));
+    $computed = trim((string) shell_exec('sha256sum ' . escapeshellarg($tarball) . ' | awk \'{print $1}\''));
     if (!preg_match(SHA64_RE, $computed)) {
         @unlink($tarball);
         return null;
@@ -557,12 +607,12 @@ function fetchTargetTarball(string $name, string $sha, string $dir, string $suff
         @unlink($tarball);
         return null;
     }
-    $tarStatus = trim((string) shell_exec('tar -xzf ' . $tarball . ' -C ' . $extract . ' --strip-components=1 --no-same-owner --no-same-permissions 2>/dev/null; echo $?'));
+    $tarStatus = trim((string) shell_exec('tar -xzf ' . escapeshellarg($tarball) . ' -C ' . escapeshellarg($extract) . ' --strip-components=1 --no-same-owner --no-same-permissions 2>/dev/null; echo $?'));
     if ($tarStatus !== '0') {
         fwrite(STDERR, 'REFUSE: tarball for ' . $name . '@' . substr($sha, 0, 12) . " failed tar extraction integrity test (tar exit '" . $tarStatus . "') — refusing half-extracted entry\n");
         echo 'SKIP ' . $name . ": tarball failed tar extraction check\n";
         @unlink($tarball);
-        shell_exec('rm -rf ' . $extract);
+        shell_exec('rm -rf ' . escapeshellarg($extract));
         return null;
     }
     $manifest = readManifest($extract . '/plugin.json');
@@ -571,7 +621,7 @@ function fetchTargetTarball(string $name, string $sha, string $dir, string $suff
     // ever read again — drop both so ~80 fetch targets don't accumulate in
     // stateDir during a run.
     @unlink($tarball);
-    shell_exec('rm -rf ' . $extract);
+    shell_exec('rm -rf ' . escapeshellarg($extract));
     return ['sha256' => $computed, 'manifest' => $manifest];
 }
 
@@ -866,6 +916,17 @@ $argvList = isset($argv) && is_array($argv) ? $argv : [];
 // without running the pipeline (exit 0).
 if (in_array('--print-semver-re', $argvList, true)) {
     echo semverReFromSchema(), chr(10);
+    exit(0);
+}
+
+// Safe-path seam (plugins-027 / S-plugins-011): exits 0 when PHLIX_STATE_DIR
+// (or the /tmp default) passes the STATE_DIR_RE charset, exits 1 with the
+// REFUSE line otherwise. stateDir() is the law and it is called exactly as
+// the pipeline calls it — the seam adds no second gate, it only lets the
+// table-driven tests pin the charset behavior without driving a whole run
+// (the --print-semver-re precedent).
+if (in_array('--check-state-dir', $argvList, true)) {
+    stateDir();
     exit(0);
 }
 
