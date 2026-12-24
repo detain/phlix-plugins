@@ -4811,13 +4811,25 @@ class TestUpdaterSimFixtures:
     def test_updater_fixture_same_version_non_lineage_holds_the_pin(self, repo_root, tmp_path):
         """phlix-plugins-011 (S-plugins-009): the same-version branch now
         consumes releaseLineageOk through the same compare-API seam roll-forward
-        uses. A recreated tag whose new commit is NOT a descendant of the pinned
-        one (the lineage map answers 'diverged') must NOT silently re-mint the
-        published version's install target to unlineaged bytes: the pin is HELD
-        at its lineaged ref/sha, verified resets to false with the non-descendant
-        TRUST sentence, and the event surfaces as a yanked-review ::warning::.
-        Red at the parent: the old branch hardcoded reattestedVerified(true,
-        true,true,true) with no lineage check, so it moved the pin to e/f and
+        uses. One fixture run, three repos, three arms — behavior, not text:
+        (1) map 'diverged' (a force-pushed retag): the pin is HELD at its
+        lineaged ref/sha AND the whole install contract rides the pinned bytes —
+        the divergent tagged manifest (ui-theme/2.0.0/squatter) must not rewrite
+        a held row's type/minServerVersion/author (fix round 1, review r1
+        major 1) — verified resets with the non-descendant TRUST sentence, the
+        event surfaces as a yanked-review ::warning::, and the row logs no
+        sha-arrow 'move' between two identical digests (r1 minor 4);
+        (2) map 'ahead' with the seam live: the descendant arm MOVES the pin to
+        e/f and the metadata rides the new manifest — the contrast that tells
+        'diverged' apart from the fail-closed 'unknown' an unmapped pair decodes
+        to, so a drifted lineage key reddens here instead of silently holding
+        everything (r1 minor 1);
+        (3) an empty baseline ref: the probe is gated on a non-empty old ref —
+        the precondition the roll-forward leg enforces — so the pin re-mints
+        instead of being 'held' at '' and blanking the install target
+        (r1 minor 2). Red at the parent: the old branch hardcoded
+        reattestedVerified(true, true,true,true) with no lineage check, so arm
+        1 moved the pin to e/f carrying the refused manifest's metadata and
         emitted neither the hold nor the warning."""
         catalog, log = self._run_sim(repo_root, "same_version_non_lineage", tmp_path)
         rows = self._entries(catalog, "phlix-plugin-simnonlin")
@@ -4828,17 +4840,46 @@ class TestUpdaterSimFixtures:
         assert entry["ref"] == "c" * 40, "non-descendant retag must not move the pin"
         assert entry["artifactSha256"] == "d" * 64, "non-descendant retag must not re-mint the digest"
         assert entry["verified"] is False
+        # The hold covers the WHOLE install contract: a refused manifest may not
+        # rewrite attribution, category or server-floor without moving a byte.
+        assert entry["type"] == "metadata-provider", "held row must not adopt the refused manifest's type"
+        assert entry["minServerVersion"] == "1.0.0", "held row must not adopt the refused manifest's server-floor"
+        assert entry["author"] == "detain", "held row must not adopt the refused manifest's author"
         # A human hears about it: the yanked-review warning names the hold.
         assert ("yanked-review ::warning::phlix-plugin-simnonlin@1.0.0: recreated "
                 "tag is not a descendant of the pinned commit") in log
         assert "pin HELD at cccccccccccc..." in log
         # The TRUST line carries the non-descendant sentence, not the plain
-        # immutability one, and the immutability-only phrasing is absent here.
+        # immutability one, and the immutability-only phrasing is absent for
+        # this repo (the sibling arms in the same run legitimately print it).
         assert ("TRUST phlix-plugin-simnonlin@1.0.0: tag recreated — same version, "
                 "different commit, and the new commit is not a descendant of the "
                 "pinned one (force-push/rewrite?) — verified reset to false for "
                 "re-attestation") in log
-        assert "semver immutability trust event" not in log
+        assert ("TRUST phlix-plugin-simnonlin@1.0.0: tag recreated — same version, "
+                "different commit (semver immutability trust event)") not in log
+        # A held pin never logs a sha-arrow 'move' between two identical digests.
+        assert "Plugin phlix-plugin-simnonlin: pin HELD, no move (dddddddddddddddd...)" in log
+        assert "Plugin phlix-plugin-simnonlin: dddddddddddddddd... ->" not in log
+
+        # (2) Descendant arm, seam live: the pin moves and the metadata rides
+        # the new manifest — the plain immutability event, no hold, no warning.
+        head = self._releases(self._entries(catalog, "phlix-plugin-simahead"))[0]
+        assert head["ref"] == "e" * 40 and head["artifactSha256"] == "f" * 64
+        assert head["type"] == "ui-theme" and head["minServerVersion"] == "2.0.0"
+        assert head["author"] == "ahead-author"
+        assert head["verified"] is False
+        assert "yanked-review ::warning::phlix-plugin-simahead" not in log
+        assert ("TRUST phlix-plugin-simahead@1.0.0: tag recreated — same version, "
+                "different commit (semver immutability trust event) — "
+                "verified reset to false for re-attestation") in log
+
+        # (3) Empty-ref baseline: no probe, no hold — the pin re-mints rather
+        # than being 'held' at a blanked install target.
+        blank = self._releases(self._entries(catalog, "phlix-plugin-simblankref"))[0]
+        assert blank["ref"] == "e" * 40, "empty old ref must not be 'held' at ''"
+        assert blank["artifactSha256"] == "f" * 64
+        assert "yanked-review ::warning::phlix-plugin-simblankref" not in log
 
     def test_updater_fixture_stale_releases_are_removed(self, repo_root, tmp_path):
         """Roll-forward is a MOVE, not an append: every release row whose

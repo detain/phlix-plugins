@@ -23,7 +23,9 @@
  * (releaseLineageOk + reattestedVerified) — a recreated tag or a broken
  * lineage resets trust with a TRUST line; the same-version (recreated-tag)
  * branch consults lineage too (phlix-plugins-011 / S-plugins-009), and a
- * NON-descendant retag is HELD at its lineaged bytes and surfaced as a
+ * NON-descendant retag is HELD at its lineaged bytes — the install contract
+ * the row carries (type/minServerVersion/author) rides the pinned bytes too,
+ * never the refused manifest — and is surfaced as a
  * yanked-review ::warning:: rather than silently re-minted; the carry is further capped by
  * version distance (verifiedCarryAgeExceeded at VERIFY_CARRY_MAX_STEPS) so a
  * roll-forward spanning more than the cap resets trust the same way
@@ -1573,13 +1575,32 @@ foreach ($state as $name => $st) {
                 // lineaged bytes and the event surfaces as a yanked-review
                 // ::warning:: for a human, never a silent re-mint. A descendant
                 // retag moves the pin and is only the plain immutability event.
+                // The hold covers the WHOLE install contract, not just the pin:
+                // type/minServerVersion/author were read off $tagManifest — the
+                // manifest at the refused commit — so the hold arm restores them
+                // from $oldEntry too (fix round 1, review r1 major 1). A held
+                // row that kept publishing refused-bytes metadata would let a
+                // force-pushed retag rewrite a published row's attribution,
+                // category and server-floor without moving a byte, breaking the
+                // schema's ref/artifactSha256 pairing ("minServerVersion ... at
+                // the pinned ref") and the author law above ("author rides the
+                // manifest" — not a manifest whose bytes were refused). The
+                // probe is gated on a non-empty old ref, the same precondition
+                // the roll-forward leg enforces: holding at '' would blank the
+                // install target on a schema-illegal baseline instead of
+                // re-minting it.
                 $upsertPinMoved = $upsertOldRef !== $tagged['sha'];
                 $sameVerLineageOk = true; // seam-unavailable default: immutability-only reset
-                if ($upsertPinMoved && (envOr('PHLIX_SIM_LINEAGE_JSON', '') !== '' || !skipFetch())) {
+                $upsertHeld = false;
+                if ($upsertPinMoved && $upsertOldRef !== '' && (envOr('PHLIX_SIM_LINEAGE_JSON', '') !== '' || !skipFetch())) {
                     $sameVerLineageOk = releaseLineageOk($name, $upsertOldRef, $tagged['sha']);
                     if ($sameVerLineageOk === false) {
+                        $upsertHeld = true;
                         $entry['ref'] = $upsertOldRef;
                         $entry['artifactSha256'] = $upsertOldSha;
+                        $entry['type'] = isset($oldEntry['type']) && is_string($oldEntry['type']) ? $oldEntry['type'] : $releaseType;
+                        $entry['minServerVersion'] = isset($oldEntry['minServerVersion']) && is_string($oldEntry['minServerVersion']) ? $oldEntry['minServerVersion'] : $tagMinServer;
+                        $entry['author'] = isset($oldEntry['author']) && is_string($oldEntry['author']) ? $oldEntry['author'] : manifestAuthor($tagManifest);
                         echo 'yanked-review ::warning::' . $name . '@' . $tagVersion
                             . ': recreated tag is not a descendant of the pinned commit — pin HELD at '
                             . substr($upsertOldRef, 0, 12) . "... (unlineaged retag bytes refused; needs review)\n";
@@ -1597,13 +1618,20 @@ foreach ($state as $name => $st) {
                     $oldRef = $upsertOldRef;
                     // Report the bytes the row ACTUALLY lands on ($entry), not the
                     // retagged bytes: a held non-descendant pin must never log as
-                    // a move. In the normal/descendant case $entry carries the
-                    // tagged bytes, so this is byte-identical to the old line.
-                    $line = 'Plugin ' . $name . ': ' . substr($oldSha, 0, 16) . '... -> ' . substr($entry['artifactSha256'], 0, 16) . '...';
-                    if ($oldRef !== $entry['ref']) {
-                        $line .= ' (ref ' . substr($oldRef, 0, 12) . '... -> ' . substr($entry['ref'], 0, 12) . '...)';
+                    // a move — not even as an arrow between two identical
+                    // digests (fix round 1, review r1 minor 4). In the normal/
+                    // descendant case $entry carries the tagged bytes and the
+                    // digest really moved, so this is byte-identical to the old
+                    // line.
+                    if ($upsertHeld) {
+                        echo 'Plugin ' . $name . ': pin HELD, no move (' . substr($entry['artifactSha256'], 0, 16) . "...)\n";
+                    } else {
+                        $line = 'Plugin ' . $name . ': ' . substr($oldSha, 0, 16) . '... -> ' . substr($entry['artifactSha256'], 0, 16) . '...';
+                        if ($oldRef !== $entry['ref']) {
+                            $line .= ' (ref ' . substr($oldRef, 0, 12) . '... -> ' . substr($entry['ref'], 0, 12) . '...)';
+                        }
+                        echo $line . "\n";
                     }
-                    echo $line . "\n";
                     $plugins['plugins'][$existingIndex] = $entry;
                     $changed = true;
                     $changedPlugins[] = $name;
