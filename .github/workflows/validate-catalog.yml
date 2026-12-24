@@ -10,8 +10,13 @@ name: Validate catalog
 #      catalog updater also runs pre-push (same gate on both paths). The dev
 #      channel reuses a plugin's name, so uniqueness is keyed on (name, version),
 #      not the bare name (the "canonical order/dedup" code-quality gate).
-#   3. (non-blocking on PRs, blocking on push) per-entry pin-drift check: download
-#      each pinned tarball and assert its sha256 matches artifactSha256.
+#   3. (blocking on push, and on same-repo PRs for PR-attributable drift)
+#      per-entry pin-drift check: download each pinned tarball and assert its
+#      sha256 matches artifactSha256. On PR events the STEP SCRIPT separates
+#      verdict classes (S-plugins-012, finding plugins-018): DRIFT on rows the
+#      PR itself changed (base-vs-head) forces exit 1, while FETCH-FAIL and
+#      drift on rows the PR never touched stay advisory warnings; the job-level
+#      advisory now covers fork PRs only (M-05 preserved for external PRs).
 #   4. (BLOCKING) per-entry plugin-manifest check: download each pinned tarball,
 #      extract its `plugin.json`, and validate it against the phlix-shared
 #      manifest schema — the SAME contract the Phlix server enforces at install
@@ -267,18 +272,24 @@ jobs:
           python -m pytest tests/ -v --tb=short
 
   pin-drift:
-    name: Pin-drift (blocking on push)
+    name: Pin-drift (blocking on push; PR-attributable drift blocks PRs)
     runs-on: ubuntu-26.04
     # (M-PHLIX-PLUGINS-09) one re-hash per catalog entry, so the bound is generous
     # at any realistic fleet size while staying far under the 6h default.
     timeout-minutes: 20
     # Surfaces ref/artifactSha256 drift. BLOCKS pushes (a moved pin whose bytes
     # don't hash to the recorded digest must never pass silently on the trunk —
-    # review phlix-plugins__seceng M-05); stays advisory on pull requests so
-    # external PRs don't flake on network/CDN hiccups while re-hashing every
-    # tarball. Gated behind `needs: schema` (M-06): never fetch URLs minted
-    # from an unvalidated catalog.
-    continue-on-error: ${{ github.event_name == 'pull_request' }}
+    # review phlix-plugins__seceng M-05). On pull requests the STEP SCRIPT
+    # separates the verdict classes (S-plugins-012, finding plugins-018): drift
+    # attributable to the PR's own changed rows (base-vs-head of plugins.json)
+    # forces exit 1 from the script itself and blocks same-repo PRs, while
+    # FETCH-FAIL (a tag the PR cannot fix) and drift on rows the PR never
+    # touched stay advisory warnings. The job-level advisory therefore shrinks
+    # to FORK PRs only — external contributors still never flake red on CDN
+    # hiccups or on our own pin state (the M-05 ruling preserved for them).
+    # Gated behind `needs: schema` (M-06): never fetch URLs minted from an
+    # unvalidated catalog.
+    continue-on-error: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
     needs: schema
     steps:
       - name: Checkout
@@ -306,12 +317,47 @@ jobs:
           fi
           drift=0
           fetchfail=0
+          event="${GITHUB_EVENT_NAME:-push}"
+          pr_drift=0
+          changed_keys=""
+          # (S-plugins-012, finding plugins-018) PR verdict classes. On a pull
+          # request, DRIFT splits by attribution: a row this PR itself changed
+          # (base-vs-head of plugins.json, keyed on the catalog's (name,
+          # version) row identity) is the PR's own responsibility and forces
+          # exit 1 from THIS script — the job's continue-on-error covers fork
+          # PRs only, so on same-repo PRs that exit 1 blocks the merge.
+          # FETCH-FAIL (a tag the PR cannot fix) and drift on rows the PR never
+          # touched stay advisory warnings. Attribution fails LOUD (exit 1): an
+          # unattributable PR must never be laundered into an advisory pass
+          # (M-03 vacuous-pass law). The base sha comes from the event JSON
+          # (jq — no step env block, keeping the CAT-3 marker's name+run
+          # adjacency); `git fetch --depth 1` of a PR-reachable sha is cheap
+          # and keeps this job's clone shallow (fetch-depth: 0 is
+          # schema-job-only by contract).
+          if [ "${event}" = "pull_request" ]; then
+            base_sha="$(jq -r '.pull_request.base.sha // ""' "${GITHUB_EVENT_PATH:-/dev/null}" 2>/dev/null)" || base_sha=""
+            if [ -z "${base_sha}" ]; then
+              echo "ERROR: cannot read the PR base sha from the event JSON — pin-drift cannot attribute DRIFT" >&2
+              exit 1
+            fi
+            if ! git fetch --no-tags --depth 1 origin "${base_sha}" >/dev/null 2>&1; then
+              echo "ERROR: cannot fetch PR base ${base_sha} — pin-drift cannot attribute DRIFT" >&2
+              exit 1
+            fi
+            head_rows="$(jq -r '.plugins[] | [.name, .version, .repo, .ref, .artifactSha256] | @tsv' plugins.json | sort)"
+            base_rows="$(git show FETCH_HEAD:plugins.json | jq -r '.plugins[] | [.name, .version, .repo, .ref, .artifactSha256] | @tsv' | sort)" || {
+              echo "ERROR: base plugins.json is missing or unparseable — pin-drift cannot attribute DRIFT" >&2
+              exit 1
+            }
+            changed_keys="$(comm -23 <(printf '%s\n' "${head_rows}") <(printf '%s\n' "${base_rows}") | cut -f1,2)"
+          fi
           checked=0
           tarball="$(mktemp)"
           trap 'rm -f "${tarball}"' EXIT
           # owner/repo are derived from the entry `repo` URL; ref + expected
-          # digest come straight from the catalog.
-          while IFS=$'\t' read -r name repo ref expected; do
+          # digest come straight from the catalog; `version` keys the PR-
+          # attribution set ((name, version) is the catalog row identity).
+          while IFS=$'\t' read -r name version repo ref expected; do
             checked=$((checked + 1))
             owner_repo="${repo#https://github.com/}"
             owner_repo="${owner_repo%/}"
@@ -349,16 +395,36 @@ jobs:
               fetchfail=1
             else
               echo "DRIFT: expected ${expected} but tarball hashes to ${actual}"
-              drift=1
+              if [ "${event}" = "pull_request" ] && printf '%s\n' "${changed_keys}" | grep -Fxq "${name}"$'\t'"${version}"; then
+                echo "PR-ATTRIBUTABLE: ${name} (${version}) is a row this PR changed — blocking verdict."
+                pr_drift=1
+              else
+                drift=1
+              fi
             fi
             echo "::endgroup::"
-          done < <(jq -r '.plugins[] | [.name, .repo, .ref, .artifactSha256] | @tsv' plugins.json)
+          done < <(jq -r '.plugins[] | [.name, .version, .repo, .ref, .artifactSha256] | @tsv' plugins.json)
 
           if [ "${checked}" -ne "${total}" ]; then
             echo "ERROR: pin-drift visited ${checked} of ${total} catalog entries — coverage is not vacuous by luck" >&2
             exit 1
           fi
-          # Both outcomes stay BLOCKING (an unverified pin must not pass silently);
+          if [ "${event}" = "pull_request" ]; then
+            # PR verdict classes (S-plugins-012): only the PR's own drift blocks.
+            if [ "${pr_drift}" -ne 0 ]; then
+              echo "PR-attributable pin drift — rows this PR changed do not hash to their recorded digests. Blocking."
+              exit 1
+            fi
+            if [ "${drift}" -ne 0 ]; then
+              echo "::warning::Pin drift on row(s) this PR did not change — advisory on PR events; blocking on push to master (M-05)."
+            fi
+            if [ "${fetchfail}" -ne 0 ]; then
+              echo "::warning::Transient fetch failure(s) — advisory on PR events: a tag the PR cannot fix. The push gate still blocks unverified pins (M-05)."
+            fi
+            echo "PR verdict: no PR-attributable drift across ${checked} entries (advisory notices above are non-blocking)."
+            exit 0
+          fi
+          # Both push outcomes stay BLOCKING (an unverified pin must not pass silently);
           # they are reported distinctly so a CDN hiccup reads as "re-run", not
           # as "a pin moved".
           if [ "${drift}" -ne 0 ]; then

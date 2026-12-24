@@ -1464,14 +1464,22 @@ class TestWorkflowContract:
 
     def test_pin_drift_checker_blocks_pushes(self, validate_wf):
         """The re-hashing cross-check must never be blanket non-blocking again
-        (M-05): advisory on PRs only, blocking on push — and the sanctioned
-        PR-conditional idiom is scoped to the pin-drift job ITSELF (review
+        (M-05): blocking on push, and — since S-plugins-012 — blocking on
+        same-repo PRs too, where the step script itself exits 1 on
+        PR-attributable drift; the job-level advisory idiom therefore shrinks
+        to FORK PRs only (M-05 preserved for external contributors, who never
+        flake red on our pin state or CDN hiccups). The sanctioned
+        PR-conditional idiom stays scoped to the pin-drift job ITSELF (review
         plugins-002: the old whole-file substring read "present anywhere" and
         stayed green when a PR copied the idiom onto a blocking job)."""
         drift = self._job_slice(validate_wf, "pin-drift")
         assert drift is not None, "pin-drift job vanished from validate-catalog.yml"
         code = "\n".join(ln for ln in drift.splitlines() if not self._is_comment(ln))
-        assert "continue-on-error: ${{ github.event_name == 'pull_request' }}" in code
+        assert ("continue-on-error: ${{ github.event_name == 'pull_request' && "
+                "github.event.pull_request.head.repo.full_name != github.repository }}") in code, (
+            "pin-drift lost the fork-PR-only advisory idiom (S-plugins-012: same-repo "
+            "PRs must be blocked by the step script's own exit 1 on PR-attributable drift)"
+        )
         assert code.count("continue-on-error") == 1, (
             "pin-drift carries more than the one sanctioned continue-on-error"
         )
@@ -2886,6 +2894,162 @@ class TestWorkflowContract:
         assert "FETCH-FAIL (TRANSIENT, not drift): curl exit 28" in r.stdout
         assert "DRIFT:" not in r.stdout and "e3b0c442" not in r.stdout
         assert "Transient fetch failure(s)" in r.stdout
+
+    def _pin_drift_step_body(self, validate_wf):
+        """Extract the pin-drift job's re-hash step body, dedented — the same
+        marker-slicer idiom as test_pin_drift_step_keeps_the_cat3_fix (S-012
+        verdict-class tests run it under a synthetic PR event)."""
+        marker = "      - name: Verify each entry's artifactSha256 matches its pinned tarball\n        run: |\n"
+        i = validate_wf.index(marker) + len(marker)
+        end = validate_wf.index("\n\n  manifest:", i)
+        return "\n".join(ln[10:] if ln.startswith(" " * 10) else ln for ln in validate_wf[i:end].splitlines()) + "\n"
+
+    @staticmethod
+    def _drift_entry(name, version, ref, sha):
+        return {"name": name, "version": version,
+                "repo": f"https://github.com/detain/phlix-plugin-{name}",
+                "ref": ref, "artifactSha256": sha}
+
+    def _run_pin_drift_step(self, validate_wf, tmp_path, *, head, base,
+                            curl_rc=0, event="pull_request",
+                            base_sha="b" * 40, git_fetch_rc=0, sub="run"):
+        """Execute the extracted pin-drift step (S-plugins-012 verdict classes)
+        in a sandbox. `head`/`base` are the plugin lists of the PR-head and
+        PR-base plugins.json; curl_rc=0 serves a REAL intact-gzip tarball whose
+        digest matches no pin (DRIFT), non-zero simulates the fetch failure.
+        Fake git stands in for the attribution fetch/show so base-vs-head runs
+        without a repo; base_sha=None withholds the event-JSON field (the
+        fail-loud arm). Returns the CompletedProcess."""
+        if (shutil.which("bash") is None or shutil.which("jq") is None
+                or shutil.which("comm") is None):  # pragma: no cover
+            pytest.skip("bash/jq/comm unavailable in this venue")
+        root = tmp_path / sub
+        root.mkdir()
+        body = self._pin_drift_step_body(validate_wf)
+        bindir = root / "bin"
+        bindir.mkdir()
+        import gzip as _gz
+        payload = root / "payload.tar.gz"
+        payload.write_bytes(_gz.compress(b"not the pinned bytes\n"))
+        curl = bindir / "curl"
+        curl.write_text(
+            "#!/bin/sh\n"
+            'if [ "${FAKE_CURL_RC:-0}" -ne 0 ]; then exit "$FAKE_CURL_RC"; fi\n'
+            'out=""\nprev=""\n'
+            'for a in "$@"; do [ "$prev" = "-o" ] && out="$a"; prev="$a"; done\n'
+            '[ -n "$out" ] && cp "$FAKE_TARBALL" "$out"\n'
+        )
+        curl.chmod(0o755)
+        git = bindir / "git"
+        git.write_text(
+            "#!/bin/sh\n"
+            'if [ "$1" = "fetch" ]; then exit "${FAKE_GIT_FETCH_RC:-0}"; fi\n'
+            'if [ "$1" = "show" ]; then cat "${FAKE_BASE_PLUGINS:-/dev/null}"; exit 0; fi\n'
+            'exit 0\n'
+        )
+        git.chmod(0o755)
+        work = root / "work"
+        work.mkdir()
+        (work / "plugins.json").write_text(json.dumps({"plugins": head}))
+        base_file = root / "base-plugins.json"
+        base_file.write_text(json.dumps({"plugins": base}))
+        event_file = root / "event.json"
+        pr = {} if base_sha is None else {"base": {"sha": base_sha}}
+        event_file.write_text(json.dumps({"pull_request": pr}))
+        (root / "step.sh").write_text(body)
+        env = {"PATH": f"{bindir}:/usr/bin:/bin", "HOME": str(root),
+               "FAKE_TARBALL": str(payload), "FAKE_CURL_RC": str(curl_rc),
+               "FAKE_GIT_FETCH_RC": str(git_fetch_rc),
+               "FAKE_BASE_PLUGINS": str(base_file),
+               "GITHUB_EVENT_NAME": event,
+               "GITHUB_EVENT_PATH": str(event_file)}
+        return subprocess.run(["bash", str(root / "step.sh")], cwd=work, env=env,
+                              capture_output=True, text=True, timeout=60)
+
+    def test_pin_drift_step_pr_attributable_drift_blocks(self, validate_wf, tmp_path):
+        """(S-plugins-012, finding plugins-018) DRIFT on a row the PR itself
+        changed (base-vs-head) forces exit 1 from the STEP SCRIPT — the
+        blocking verdict no longer waits for the push. A second row that
+        drifted without being touched by the PR is NOT attributable (its
+        DRIFT line prints, but never the PR-ATTRIBUTABLE marker)."""
+        drifted = self._drift_entry("p", "1.0.0", "a" * 40, "0" * 64)
+        untouched = self._drift_entry("q", "2.0.0", "c" * 40, "1" * 64)
+        base_untouched = dict(untouched)
+        r = self._run_pin_drift_step(
+            validate_wf, tmp_path,
+            head=[drifted, untouched],
+            base=[self._drift_entry("p", "1.0.0", "d" * 40, "0" * 64), base_untouched],
+            sub="attrib")
+        assert r.returncode == 1, f"PR-attributable drift must exit 1 from the script:\n{r.stdout}"
+        assert "PR-ATTRIBUTABLE: p (1.0.0)" in r.stdout
+        assert "PR-attributable pin drift" in r.stdout
+        assert "DRIFT: expected" in r.stdout  # both rows were still visited
+        assert "PR-ATTRIBUTABLE: q" not in r.stdout
+
+    def test_pin_drift_step_fetch_fail_advisory_on_pr_push_blocking(self, validate_wf, tmp_path):
+        """(S-plugins-012 + M-05 preserved) FETCH-FAIL — a tag the PR cannot
+        fix — stays ADVISORY on pull_request events (exit 0, ::warning::) while
+        the identical venue on push stays BLOCKING (exit 1)."""
+        entry = self._drift_entry("p", "1.0.0", "a" * 40, "0" * 64)
+        r = self._run_pin_drift_step(validate_wf, tmp_path, head=[entry],
+                                     base=[entry], curl_rc=28, sub="prfail")
+        assert r.returncode == 0, f"FETCH-FAIL must stay advisory on PRs:\n{r.stdout}\n{r.stderr}"
+        assert "FETCH-FAIL (TRANSIENT, not drift): curl exit 28" in r.stdout
+        assert "::warning::Transient fetch failure(s)" in r.stdout
+        assert "PR verdict: no PR-attributable drift" in r.stdout
+        r2 = self._run_pin_drift_step(validate_wf, tmp_path, head=[entry],
+                                      base=[entry], curl_rc=28, event="push", sub="pushfail")
+        assert r2.returncode == 1, "FETCH-FAIL must stay blocking on push (M-05)"
+        assert "Transient fetch failure(s)" in r2.stdout
+
+    def test_pin_drift_step_unattributed_drift_advisory_on_pr(self, validate_wf, tmp_path):
+        """(S-plugins-012) DRIFT on rows the PR never touched (head == base) is
+        advisory on PR events: exit 0 with the named warning — the PR is not
+        blamed for the trunk's pin state; the push gate still blocks it."""
+        entry = self._drift_entry("p", "1.0.0", "a" * 40, "0" * 64)
+        r = self._run_pin_drift_step(validate_wf, tmp_path, head=[entry],
+                                     base=[entry], sub="unattr")
+        assert r.returncode == 0, f"unattributed drift must stay advisory on PRs:\n{r.stdout}"
+        assert "DRIFT: expected" in r.stdout
+        assert "PR-ATTRIBUTABLE" not in r.stdout
+        assert "::warning::Pin drift on row(s) this PR did not change" in r.stdout
+
+    def test_pin_drift_step_attribution_failure_is_loud(self, validate_wf, tmp_path):
+        """(S-plugins-012, M-03 lineage) An unattributable PR never launders
+        into an advisory pass: a missing base sha in the event JSON, and a
+        failed attribution fetch, both exit 1 with a named error."""
+        entry = self._drift_entry("p", "1.0.0", "a" * 40, "0" * 64)
+        r = self._run_pin_drift_step(validate_wf, tmp_path, head=[entry],
+                                     base=[entry], base_sha=None, sub="nosha")
+        assert r.returncode == 1, f"missing base sha must fail loud:\n{r.stdout}"
+        assert "cannot read the PR base sha" in r.stderr
+        r2 = self._run_pin_drift_step(validate_wf, tmp_path, head=[entry],
+                                      base=[entry], git_fetch_rc=128, sub="nofetch")
+        assert r2.returncode == 1, f"failed attribution fetch must fail loud:\n{r2.stdout}"
+        assert "cannot fetch PR base" in r2.stderr
+
+    def test_pin_drift_step_verdict_class_contract(self, validate_wf):
+        """(S-plugins-012) Static mirror of the verdict-class idiom in the
+        extracted step code (a comment mention cannot stand in): the event
+        defaults to push, PR attribution runs off the event JSON's base sha,
+        the row match is an exact fixed-string grep on (name, version), the
+        pr_drift exit-1 arm precedes the advisory warnings, and the push
+        block's combined drift||fetchfail exit stays intact (CAT-3 lineage)."""
+        body = self._pin_drift_step_body(validate_wf)
+        code = "\n".join(ln for ln in body.splitlines() if not self._is_comment(ln))
+        assert 'event="${GITHUB_EVENT_NAME:-push}"' in code
+        assert "GITHUB_EVENT_PATH" in code
+        assert 'grep -Fxq "${name}"$\'\\t\'"${version}"' in code
+        assert ('  if [ "${pr_drift}" -ne 0 ]; then\n'
+                '    echo "PR-attributable pin drift — rows this PR changed do not hash '
+                'to their recorded digests. Blocking."\n'
+                '    exit 1\n'
+                '  fi\n') in code, (
+            "the pr_drift blocking arm lost its message-then-exit shape"
+        )
+        assert code.index('if [ "${pr_drift}" -ne 0 ]; then') < code.index("::warning::Transient fetch failure(s)")
+        assert "::warning::Pin drift on row(s) this PR did not change" in code
+        assert 'if [ "${drift}" -ne 0 ] || [ "${fetchfail}" -ne 0 ]; then\n  exit 1\n' in code
 
     def _manifest_contract_step(self, validate_wf):
         """Extract the manifest job's download/extract step body, dedented. The
