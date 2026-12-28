@@ -363,7 +363,6 @@
       "yanked": false,
       "author": "detain",
       "tags": [
-        "acoustid",
         "albums",
         "artists",
         "audio",
@@ -376,7 +375,7 @@
         "tracks"
       ],
       "summary": "Music metadata from MusicBrainz.",
-      "description": "MusicBrainz metadata provider — artist/album/track metadata, album art via Cover Art Archive, and AcoustID integration."
+      "description": "MusicBrainz metadata provider — artist/album/track metadata, album art via Cover Art Archive."
     },
     {
       "name": "phlix-plugin-musicbrainz",
@@ -393,7 +392,6 @@
       "yanked": false,
       "author": "detain",
       "tags": [
-        "acoustid",
         "albums",
         "artists",
         "audio",
